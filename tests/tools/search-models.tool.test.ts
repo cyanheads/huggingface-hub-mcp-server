@@ -115,28 +115,28 @@ describe('definition', () => {
     expect(properties).toEqual({
       query: described({ ...text, maxLength: 200 }),
       author: described({ ...text, maxLength: 96 }),
-      task: described(text),
-      library: described(text),
-      language: described(text),
-      license: described(text),
-      base_model: described(text),
+      task: described({ ...text, maxLength: 200 }),
+      library: described({ ...text, maxLength: 200 }),
+      language: described({ ...text, maxLength: 200 }),
+      license: described({ ...text, maxLength: 200 }),
+      base_model: described({ ...text, maxLength: 300 }),
       base_model_relation: described({
         ...text,
         enum: ['adapter', 'drafter', 'finetune', 'merge', 'quantized'],
       }),
-      trained_on_dataset: described(text),
-      arxiv_id: described(text),
+      trained_on_dataset: described({ ...text, maxLength: 300 }),
+      arxiv_id: described({ ...text, maxLength: 300 }),
       min_parameters: described(count),
       max_parameters: described(count),
       gated: described({ type: 'boolean' }),
-      tags: described({ type: 'array', items: text, maxItems: 10 }),
+      tags: described({ type: 'array', items: { ...text, maxLength: 300 }, maxItems: 10 }),
       sort: described({
         ...text,
         enum: ['downloads', 'likes', 'trending', 'created', 'modified'],
         default: 'downloads',
       }),
       limit: described({ type: 'integer', minimum: 1, default: 25 }),
-      cursor: described(text),
+      cursor: described({ ...text, maxLength: 6_000 }),
     });
   });
 });
@@ -286,12 +286,17 @@ describe('request', () => {
       base_model_relation: '',
       trained_on_dataset: '',
       arxiv_id: '',
+      min_parameters: '',
+      max_parameters: ' ',
+      gated: '',
       tags: '',
       sort: '',
+      limit: '',
       cursor: '',
     });
     expect(sent).toEqual([]);
     expect(url?.searchParams.get('sort')).toBe('downloads');
+    expect(url?.searchParams.get('limit')).toBe('25');
     expect(data.appliedFilters).toEqual([]);
     expect(hub.tagListRequests()).toEqual([]);
   });
@@ -356,6 +361,15 @@ describe('request', () => {
   it.each([
     [{ query: 'x'.repeat(201) }],
     [{ author: 'x'.repeat(97) }],
+    [{ task: 'x'.repeat(201) }],
+    [{ library: 'x'.repeat(201) }],
+    [{ language: 'x'.repeat(201) }],
+    [{ license: 'x'.repeat(201) }],
+    [{ base_model: 'x'.repeat(301) }],
+    [{ trained_on_dataset: 'x'.repeat(301) }],
+    [{ arxiv_id: 'x'.repeat(301) }],
+    [{ tags: ['gguf', 'x'.repeat(301)] }],
+    [{ cursor: 'x'.repeat(6_001) }],
     [{ sort: 'size' }],
     [{ base_model: 'a/b', base_model_relation: 'distilled' }],
     [{ min_parameters: -1 }],

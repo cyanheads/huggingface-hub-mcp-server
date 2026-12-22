@@ -100,10 +100,7 @@ const send = <T>(
   req: HubRequest,
   reader: AnswerReader<T>,
   signal?: AbortSignal,
-): Promise<T> =>
-  http
-    .request(req, reader, signal ? createMockContext({ signal }) : patient)
-    .then(({ value }) => value);
+): Promise<T> => http.request(req, reader, signal ? createMockContext({ signal }) : patient);
 
 /** What a promise was rejected with. Handled at once, so a later step of the clock does not find it unhandled. */
 const rejectionOf = (promise: Promise<unknown>): Promise<unknown> =>
@@ -224,13 +221,10 @@ describe('request headers', () => {
 });
 
 describe('answers', () => {
-  it('returns what the reader made of the body, with the size of the body in bytes', async () => {
+  it('returns what the reader made of the body', async () => {
     const body = `caf${String.fromCharCode(0xe9)}`;
     hub.on(FILE_PATH, new Response(body));
-    expect(await client().request(FILE, asText, createMockContext())).toEqual({
-      sizeBytes: 5,
-      value: body,
-    });
+    expect(await client().request(FILE, asText, createMockContext())).toEqual(body);
   });
 
   it('gives the reader the response headers and the address', async () => {
@@ -706,6 +700,95 @@ describe('429 and retryAfter', () => {
     hub.on(TREE_PATH, ok);
     expect(await send(http, TREE, asText)).toBe('ok');
   });
+
+  /** Each request of a pair is paced as the other is, so the first one's 429 can hold the second back. */
+  const pairs = {
+    'an API request': { first: [RECORD, RECORD_PATH], second: [TREE, TREE_PATH] },
+    'a file request': {
+      first: [FILE, FILE_PATH],
+      second: [
+        { ...FILE, segments: ['example-org', 'example-model', 'raw', 'v2', 'NOTICE'] },
+        '/example-org/example-model/raw/v2/NOTICE',
+      ],
+    },
+  } satisfies Record<string, Record<'first' | 'second', [HubRequest, string]>>;
+
+  it.each<[string, keyof typeof pairs]>([
+    ['"search";r=0;t=118', 'an API request'],
+    ['"resolvers";r=0;t=118', 'an API request'],
+    ['"api";r=0;t=118', 'a file request'],
+    ['"pages";r=0;t=118', 'a file request'],
+  ])(
+    'holds back nothing after RateLimit %s on %s, whose quota that is not',
+    async (ratelimit, kind) => {
+      const http = client();
+      const { first, second } = pairs[kind];
+      hub.on(first[1], respond(429, { ratelimit }));
+      const error = await failureOf(send(http, first[0], asText));
+      // The caller is told to wait all the same.
+      expect(error.code).toBe(JsonRpcErrorCode.RateLimited);
+      expect(error.data).toEqual({ reason: 'rate_limited', retryAfter: 118 });
+      expect(error.message).not.toContain('the Hub says no');
+      expect(error.cause).toBeInstanceOf(McpError);
+      hub.on(second[1], ok);
+      expect(await send(http, second[0], asText)).toBe('ok');
+    },
+  );
+
+  it.each<[string, Record<string, string>, keyof typeof pairs]>([
+    ['names its own quota', { ratelimit: '"resolvers";r=0;t=118' }, 'a file request'],
+    [
+      'names its own quota among others',
+      { ratelimit: '"api";r=0;t=118, "search";r=3;t=118' },
+      'an API request',
+    ],
+    ['names no quota', { ratelimit: 'r=0;t=118' }, 'an API request'],
+    ['is missing', { 'retry-after': '118' }, 'a file request'],
+  ])('holds back the next request when RateLimit %s', async (_case, headers, kind) => {
+    const http = client();
+    const { first, second } = pairs[kind];
+    hub.on(first[1], respond(429, headers));
+    const first429 = rejectionOf(send(http, first[0], asText));
+    await settle();
+    const spent = { data: { reason: 'rate_limited', retryAfter: 118 } };
+    expect(await first429).toMatchObject(spent);
+    // Nothing is scripted for the second request, so sending it would fail the test.
+    expect(await rejectionOf(send(http, second[0], asText))).toMatchObject(spent);
+  });
+
+  it('waits out a short reset of another quota alone, while other requests go through', async () => {
+    const http = client();
+    hub.on(RECORD_PATH, respond(429, { ratelimit: '"search";r=0;t=5' }), ok);
+    hub.on(TREE_PATH, ok);
+    const waiting = send(http, RECORD, asText);
+    await settle();
+    expect(await send(http, TREE, asText)).toBe('ok');
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(hub.requests).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await waiting).toBe('ok');
+  });
+
+  it('keeps its own backoff through a 429 on another quota', async () => {
+    const http = client();
+    hub.on(
+      RECORD_PATH,
+      respond(429),
+      respond(429, { ratelimit: '"search";r=0;t=60' }),
+      respond(429),
+      ok,
+    );
+    const first = rejectionOf(send(http, RECORD, asText));
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(await first).toMatchObject({ data: { retryAfter: 60 } });
+
+    // The next one of its own is still the second in a row, so it waits 4 seconds and not 2.
+    const second = send(http, RECORD, asText);
+    await vi.advanceTimersByTimeAsync(3_999);
+    expect(hub.requests).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await second).toBe('ok');
+  });
 });
 
 describe('retries and deadlines', () => {
@@ -1092,6 +1175,21 @@ describe('requests that carry HF_TOKEN', () => {
     expect(error).toMatchObject({ data: { reason: 'rate_limited', retryAfter: 200 } });
     hub.on(TREE_PATH, ok);
     expect(await send(http, TREE, asText)).toBe('ok');
+  });
+
+  it('keeps being sent after a 429 on a quota that is not the one it draws on', async () => {
+    const http = client(FAKE_TOKEN);
+    acceptToken();
+    hub.on(
+      SEARCH_PATH,
+      respond(429, { ratelimit: '"search";r=0;t=200' }),
+      Response.json([publicModel]),
+    );
+    expect(await rejectionOf(send(http, SEARCH, asPage))).toMatchObject({
+      data: { reason: 'rate_limited', retryAfter: 200 },
+    });
+    expect((await send(http, SEARCH, asPage)).repos).toEqual([publicModel]);
+    expect(trail().at(-1)).toEqual([SEARCH_PATH, true]);
   });
 
   it('holds back no keyless request when the check itself is answered with a 429', async () => {

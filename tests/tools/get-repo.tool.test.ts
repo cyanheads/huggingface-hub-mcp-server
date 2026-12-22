@@ -232,7 +232,7 @@ describe('definition', () => {
       name: 'hfhub_get_repo',
       title: 'Get Hub repository',
       description:
-        "Read one public model, dataset, or Space on the Hugging Face Hub: declared license and its link, gating, current commit, size, downloads, likes, papers, languages, and every tag. Models add task, library, parameter counts, base models, training datasets, and counts of derived models. Datasets add tasks, row-count bucket, modalities, and formats. Spaces add SDK and version, entry file, hardware, running state, app URL, and linked models and datasets. Set security_scan to true to include files the Hub's malware and pickle scanners flagged. An old or re-cased ID resolves to the current one. Read the README with hfhub_read_card, a license or configuration file with hfhub_read_file, and list files with hfhub_list_files.",
+        "Read one public model, dataset, or Space on the Hugging Face Hub: declared license and its link, current commit, size, likes, papers, and every tag. Models and datasets add gating, downloads, and languages. Models also add task, library, parameter counts, base models, training datasets, and counts of derived models. Datasets also add tasks, row-count bucket, modalities, and formats. Spaces add SDK and version, entry file, hardware, running state, app URL, and linked models and datasets. Set security_scan to true to include files the Hub's malware and pickle scanners flagged. An old or re-cased ID resolves to the current one. Read the README with hfhub_read_card, a license or configuration file with hfhub_read_file, and list files with hfhub_list_files.",
       annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     });
   });
@@ -738,6 +738,7 @@ describe('card metadata', () => {
     ],
     ['a base model that is no repository', { base_model: ['base-7B'] }, {}],
     ['an unquoted no, which YAML reads as false', { language: false }, {}],
+    ['an object in a list of text', { language: ['en', { toString: 1 }] }, { tags: ['en'] }],
   ])('names a key whose value no field or tag shows: %s', async (_case, cardData, record) => {
     const { data } = await readRecord({ id: REPO, ...record, cardData });
     expect(data.unlisted_card_keys).toEqual(Object.keys(cardData));
@@ -779,6 +780,7 @@ describe('security_scan', () => {
     ['is left out', {}],
     ['is false', { security_scan: false }],
     ['is false as text', { security_scan: 'false' }],
+    ['is blank', { security_scan: ' ' }],
   ])('sends one request, and gives no scan, when it %s', async (_case, args) => {
     hub.answer(PATH, json(LICENSED));
     const { data } = await read({ ...ARGS, ...args });
@@ -901,7 +903,7 @@ describe('text that looks like Markdown', () => {
     trendingScore: 0.5,
     createdAt: HOSTILE_TEXT,
     lastModified: HOSTILE_TEXT,
-    sha: HOSTILE_LINE,
+    sha: HOSTILE_TEXT,
     usedStorage: 2,
   };
   const downloads = { gated: HOSTILE_TEXT, downloads: 3, downloadsAllTime: 4 };
@@ -929,7 +931,7 @@ describe('text that looks like Markdown', () => {
       ...downloads,
       tags: [
         ...tags('language', 'task_categories', 'task_ids', 'modality', 'format'),
-        `size_categories:${HOSTILE_LINE}`,
+        `size_categories:${HOSTILE_TEXT}`,
       ],
       cardData: { ...card, pretty_name: HOSTILE_TEXT },
       description: HOSTILE_TEXT,
@@ -960,20 +962,21 @@ describe('text that looks like Markdown', () => {
   /** Reads a record of hostile text under an old ID, with a scan, so that every field has a value. */
   async function readHostile(repo_type: string) {
     const current = `/api/${repo_type}s/${REPO}`;
-    hub.answer(`/api/${repo_type}s/old-name`, movedTo(current));
-    hub.answer(`/api/${repo_type}s/old-name/scan`, movedTo(`${current}/scan`));
+    const former = `/api/${repo_type}s/example-org/old-name`;
+    hub.answer(former, movedTo(current));
+    hub.answer(`${former}/scan`, movedTo(`${current}/scan`));
     hub.answer(current, json({ id: REPO, ...HOSTILE[repo_type] }));
     hub.answer(
       `${current}/scan`,
       json({ scansDone: true, filesWithIssues: [{ path: HOSTILE_TEXT, level: HOSTILE_TEXT }] }),
     );
-    return await read({ repo_type, repo_id: 'old-name', security_scan: true });
+    return await read({ repo_type, repo_id: 'example-org/old-name', security_scan: true });
   }
 
   it.each(['model', 'dataset', 'space'])('is unchanged in the fields of a %s', async (type) => {
     const { content, data } = await readHostile(type);
     expect(data).toMatchObject({
-      commit: HOSTILE_LINE,
+      commit: HOSTILE_TEXT,
       created_at: HOSTILE_TEXT,
       license_name: HOSTILE_TEXT,
       license_link: LINK,

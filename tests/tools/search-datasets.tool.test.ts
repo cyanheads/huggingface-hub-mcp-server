@@ -132,22 +132,22 @@ describe('definition', () => {
     expect(properties).toEqual({
       query: described({ ...text, maxLength: 200 }),
       author: described({ ...text, maxLength: 96 }),
-      task: described(text),
-      language: described(text),
-      license: described(text),
+      task: described({ ...text, maxLength: 200 }),
+      language: described({ ...text, maxLength: 200 }),
+      license: described({ ...text, maxLength: 200 }),
       size_category: described({ ...text, enum: SIZE_CATEGORIES }),
-      modality: described(text),
-      format: described(text),
-      arxiv_id: described(text),
+      modality: described({ ...text, maxLength: 200 }),
+      format: described({ ...text, maxLength: 200 }),
+      arxiv_id: described({ ...text, maxLength: 300 }),
       gated: described({ type: 'boolean' }),
-      tags: described({ type: 'array', items: text, maxItems: 10 }),
+      tags: described({ type: 'array', items: { ...text, maxLength: 300 }, maxItems: 10 }),
       sort: described({
         ...text,
         enum: ['downloads', 'likes', 'trending', 'created', 'modified', 'size'],
         default: 'downloads',
       }),
       limit: described({ type: 'integer', minimum: 1, default: 10 }),
-      cursor: described(text),
+      cursor: described({ ...text, maxLength: 6_000 }),
     });
   });
 });
@@ -279,12 +279,15 @@ describe('request', () => {
       modality: '',
       format: '',
       arxiv_id: '',
+      gated: '',
       tags: [''],
       sort: '',
+      limit: ' ',
       cursor: '',
     });
     expect(sent).toEqual([]);
     expect(url?.searchParams.get('sort')).toBe('downloads');
+    expect(url?.searchParams.get('limit')).toBe('10');
     expect(data.appliedFilters).toEqual([]);
     expect(hub.tagListRequests()).toEqual([]);
   });
@@ -298,6 +301,14 @@ describe('request', () => {
   it.each([
     [{ query: 'x'.repeat(201) }],
     [{ author: 'x'.repeat(97) }],
+    [{ task: 'x'.repeat(201) }],
+    [{ language: 'x'.repeat(201) }],
+    [{ license: 'x'.repeat(201) }],
+    [{ modality: 'x'.repeat(201) }],
+    [{ format: 'x'.repeat(201) }],
+    [{ arxiv_id: 'x'.repeat(301) }],
+    [{ tags: 'x'.repeat(301) }],
+    [{ cursor: 'x'.repeat(6_001) }],
     [{ sort: 'rows' }],
     [{ size_category: '5K' }],
     [{ limit: 0 }],
@@ -488,7 +499,7 @@ describe('rows', () => {
           tags: [
             `task_categories:${HOSTILE_TEXT}`,
             `license:${HOSTILE_TEXT}`,
-            `size_categories:${HOSTILE_LINE}`,
+            `size_categories:${HOSTILE_TEXT}`,
             `modality:${HOSTILE_TEXT}`,
             `format:${HOSTILE_TEXT}`,
             `language:${HOSTILE_TEXT}`,
@@ -514,7 +525,7 @@ describe('rows', () => {
     expect(hostile).toMatchObject({
       description: `# ${collapsed}`,
       tasks: [HOSTILE_TEXT],
-      size_category: HOSTILE_LINE,
+      size_category: HOSTILE_TEXT,
       languages: [HOSTILE_TEXT, 'en'],
     });
     expect(content.rows).toEqual(data.datasets.map(shown));

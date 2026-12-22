@@ -5,6 +5,7 @@
 
 import { z } from '@cyanheads/mcp-ts-core';
 import { describe, expect, it } from 'vitest';
+import { hubCursor } from '@/mcp-server/tools/cursor.js';
 import {
   arxivIdInput,
   authorInput,
@@ -17,6 +18,8 @@ import {
   languageInput,
   licenseInput,
   nameContainsInput,
+  optionalFlag,
+  optionalNumber,
   optionalText,
   queryInput,
   repoIdInput,
@@ -94,6 +97,66 @@ describe('foldEnum', () => {
   });
 });
 
+describe('optionalNumber', () => {
+  const count = optionalNumber(wholeNumber(0).optional());
+
+  it('advertises the number alone', () => {
+    expect(advertised(count.describe('Rows.'))).toEqual({
+      required: false,
+      schema: { type: 'integer', minimum: 0 },
+    });
+  });
+
+  it.each(BLANKS)('reads %s as unset', (_case, blank) => {
+    expect(count.parse(blank)).toBeUndefined();
+  });
+
+  it.each([
+    [25, 25],
+    ['25', 25],
+    [' 7000000000 ', 7_000_000_000],
+    ['0', 0],
+  ])('reads %j as a number', (written, value) => {
+    expect(count.parse(written)).toBe(value);
+  });
+
+  it.each(['7B', '1e3', '0x10', '1,000', '-1', '2.5', 'Infinity', true, null, [1]])(
+    'refuses %j',
+    (value) => {
+      expect(count.safeParse(value).success).toBe(false);
+    },
+  );
+});
+
+describe('optionalFlag', () => {
+  const flag = optionalFlag(z.boolean().default(false));
+
+  it('advertises the boolean alone', () => {
+    expect(advertised(flag.describe('Whether.'))).toEqual({
+      required: false,
+      schema: { type: 'boolean', default: false },
+    });
+  });
+
+  it.each(BLANKS)('reads %s as unset', (_case, blank) => {
+    expect(flag.parse(blank)).toBe(false);
+  });
+
+  it.each([
+    [true, true],
+    ['true', true],
+    [' True ', true],
+    ['false', false],
+    ['FALSE', false],
+  ])('reads %j as %j', (written, value) => {
+    expect(flag.parse(written)).toBe(value);
+  });
+
+  it.each(['yes', '1', 1, 0, null])('refuses %j, which could mean something else', (value) => {
+    expect(flag.safeParse(value).success).toBe(false);
+  });
+});
+
 describe('toList', () => {
   it.each([
     ['a lone string', 'gguf', ['gguf']],
@@ -131,17 +194,28 @@ describe('optional text inputs', () => {
     ['query', queryInput, 200],
     ['author', authorInput, 96],
     ['name_contains', nameContainsInput, 200],
-    ['arxiv_id', arxivIdInput, undefined],
-    ['license', licenseInput, undefined],
-    ['language', languageInput, undefined],
-    ['cursor', cursorInput, undefined],
+    ['arxiv_id', arxivIdInput, 300],
+    ['license', licenseInput, 200],
+    ['language', languageInput, 200],
+    ['cursor', cursorInput, 6_000],
   ] as const;
 
   it.each(INPUTS)('%s is optional, with its length limit advertised', (_name, input, maxLength) => {
     expect(advertised(input)).toEqual({
       required: false,
-      schema: { type: 'string', ...(maxLength && { maxLength }) },
+      schema: { type: 'string', maxLength },
     });
+  });
+
+  it.each(INPUTS)('%s takes text as long as its limit and no longer', (_name, input, maxLength) => {
+    const longest = 'x'.repeat(maxLength);
+    expect(input.parse(` ${longest} `)).toBe(longest);
+    expect(input.safeParse(`${longest}x`).success).toBe(false);
+  });
+
+  it('cursor takes the longest one a list can give', () => {
+    const longest = hubCursor('hfhub_search_models', {}).write('a'.repeat(4_096));
+    expect(cursorInput.parse(longest)).toBe(longest);
   });
 
   it.each(INPUTS)('%s reads a blank as unset and trims the rest', (_name, input) => {
@@ -233,9 +307,12 @@ describe('path of a folder', () => {
     expect(advertised(folderPathInput)).toEqual({ required: false, schema: { type: 'string' } });
   });
 
-  it.each([undefined, '', '  ', '/', ' / '])('reads %j as the root', (value) => {
-    expect(folderPathInput.parse(value)).toBeUndefined();
-  });
+  it.each([undefined, '', '  ', '/', ' / ', '\t/\r\n', `${String.fromCharCode(0xa0)}/`])(
+    'reads %j as the root',
+    (value) => {
+      expect(folderPathInput.parse(value)).toBeUndefined();
+    },
+  );
 
   it.each(['data/', '/data', ' data', '//', '..'])(
     'leaves %j for the handler to check',
@@ -243,6 +320,11 @@ describe('path of a folder', () => {
       expect(folderPathInput.parse(value)).toBe(value);
     },
   );
+
+  it('leaves a name after a very long run of spaces for the handler too', () => {
+    const path = `${' '.repeat(100_000)}data`;
+    expect(folderPathInput.parse(path)).toBe(path);
+  });
 });
 
 describe('sections', () => {
@@ -285,11 +367,19 @@ describe('sections', () => {
 describe('tags', () => {
   const tags = tagsInput.describe('Tags.');
 
-  it('is an optional list of up to 10', () => {
+  it('is an optional list of up to 10, each with its length limit', () => {
     expect(advertised(tags)).toEqual({
       required: false,
-      schema: { type: 'array', maxItems: 10, items: { type: 'string' } },
+      schema: { type: 'array', maxItems: 10, items: { type: 'string', maxLength: 300 } },
     });
+  });
+
+  it('takes tags that hold the longest repository ID, and none over 300 characters', () => {
+    const name = 'x'.repeat(96);
+    const longest = `base_model:quantized:${name}/${name}`;
+    expect(tags.parse([longest, 'x'.repeat(300)])).toEqual([longest, 'x'.repeat(300)]);
+    expect(tags.safeParse(['gguf', 'x'.repeat(301)]).success).toBe(false);
+    expect(tags.safeParse('x'.repeat(301)).success).toBe(false);
   });
 
   it('keeps a tag as written, inner case and spaces included', () => {

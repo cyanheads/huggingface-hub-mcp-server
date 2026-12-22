@@ -25,6 +25,7 @@ import {
   authorInput,
   cursorInput,
   foldEnum,
+  MAX_CHARS,
   nextCursorOutput,
   optionalText,
   queryInput,
@@ -44,10 +45,10 @@ export const searchSpaces = tool(TOOL, {
     sdk: z
       .preprocess(foldEnum(SPACE_SDKS), z.enum(SPACE_SDKS).optional())
       .describe('SDK the Space is built on.'),
-    uses_model: optionalText().describe(
+    uses_model: optionalText(MAX_CHARS.id).describe(
       'ID of a model the Space links. Matches only the spelling the Space lists: gpt2 and openai-community/gpt2 find different Spaces.',
     ),
-    uses_dataset: optionalText().describe(
+    uses_dataset: optionalText(MAX_CHARS.id).describe(
       'ID of a dataset the Space links, in the spelling the Space lists.',
     ),
     tags: tagsInput.describe(

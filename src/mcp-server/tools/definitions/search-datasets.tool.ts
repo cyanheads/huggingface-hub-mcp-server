@@ -37,6 +37,7 @@ import {
   gatedInput,
   languageInput,
   licenseInput,
+  MAX_CHARS,
   nextCursorOutput,
   optionalText,
   queryInput,
@@ -53,7 +54,7 @@ export const searchDatasets = tool(TOOL, {
   input: z.object({
     query: queryInput,
     author: authorInput,
-    task: optionalText().describe(
+    task: optionalText(MAX_CHARS.filterValue).describe(
       'Task category, such as question-answering. Finer tasks go in tags, as task_ids:extractive-qa.',
     ),
     language: languageInput,
@@ -61,8 +62,12 @@ export const searchDatasets = tool(TOOL, {
     size_category: z
       .preprocess(foldEnum(SIZE_CATEGORIES), z.enum(SIZE_CATEGORIES).optional())
       .describe('Bucket for the number of rows, not bytes.'),
-    modality: optionalText().describe('Kind of data, such as text, image, or audio.'),
-    format: optionalText().describe('File format, such as parquet, json, or csv.'),
+    modality: optionalText(MAX_CHARS.filterValue).describe(
+      'Kind of data, such as text, image, or audio.',
+    ),
+    format: optionalText(MAX_CHARS.filterValue).describe(
+      'File format, such as parquet, json, or csv.',
+    ),
     arxiv_id: arxivIdInput,
     gated: gatedInput,
     tags: tagsInput.describe(

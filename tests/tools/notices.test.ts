@@ -182,6 +182,7 @@ describe('searchNotice', () => {
       { trained_on_dataset: 'a/b' },
       'Authors type dataset IDs by hand, so try the name without its namespace.',
     ],
+    [{ tags: ['MCP-Server'] }, 'tags must match exactly, including case.'],
     [
       { base_model: 'gpt2' },
       'base_model must be the current ID of the parent; hfhub_get_repo gives it for a former one.',
@@ -213,7 +214,13 @@ describe('searchNotice', () => {
     expect(
       noticeOf({
         limitNotice: 'limit 5000 is above the 1000-row maximum, so 1000 was applied.',
-        input: { author: 'a', query: 'b', base_model: 'e/f', trained_on_dataset: 'c/d' },
+        input: {
+          author: 'a',
+          query: 'b',
+          base_model: 'e/f',
+          tags: ['t'],
+          trained_on_dataset: 'c/d',
+        },
         appliedFilters: ['author=a', 'query=b'],
         resolved: [
           filter({ status: 'unchecked', kind: 'license', value: 'l' }),
@@ -234,6 +241,7 @@ describe('searchNotice', () => {
         'query matches words in repository IDs, not card text; try fewer words.',
         'base_model must be the current ID of the parent; hfhub_get_repo gives it for a former one.',
         'Authors type dataset IDs by hand, so try the name without its namespace.',
+        'tags must match exactly, including case.',
         'Filters combine with AND; drop one and search again.',
       ].join(' '),
     );

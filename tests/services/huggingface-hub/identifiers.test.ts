@@ -54,7 +54,7 @@ describe('parseRepoId', () => {
       ['example-org/example-model', 'model', 'example-org/example-model'],
       ['example-org/example-data', 'dataset', 'example-org/example-data'],
       ['example-org/example-space', 'space', 'example-org/example-space'],
-      // A legacy ID without a namespace, for every type.
+      // A legacy ID without a namespace, which models and datasets have.
       ['example-model', 'model', 'example-model'],
       ['example-data', 'dataset', 'example-data'],
       // A type prefix that agrees with repo_type.
@@ -82,6 +82,13 @@ describe('parseRepoId', () => {
       ['huggingface.co/datasets/example-org/example-data', 'dataset', 'example-org/example-data'],
       ['hf.co/spaces/example-org/example-space', 'space', 'example-org/example-space'],
       ['huggingface.co/example-model', 'model', 'example-model'],
+      // The Hub redirects the www name to the bare one.
+      ['www.huggingface.co/example-org/example-model', 'model', 'example-org/example-model'],
+      [
+        'https://www.huggingface.co/datasets/example-org/example-data',
+        'dataset',
+        'example-org/example-data',
+      ],
       ['hf://example-org/example-model', 'model', 'example-org/example-model'],
       ['hf://models/example-org/example-model', 'model', 'example-org/example-model'],
       ['hf://datasets/example-org/example-data', 'dataset', 'example-org/example-data'],
@@ -151,6 +158,79 @@ describe('parseRepoId', () => {
       expect(message).toMatch(new RegExp(`(?<![\\w/])${id}(?![\\w/])`));
       expect(message).toContain('revision');
       expect(message).toContain('path');
+    });
+  });
+
+  describe('an ID that names no repository', () => {
+    it.each<[string, RepoType]>([
+      ['api/models', 'model'],
+      ['api/whoami-v2', 'model'],
+      ['api', 'model'],
+      ['models/api/spaces', 'model'],
+      ['datasets/api/models', 'dataset'],
+      ['api/spaces', 'space'],
+      // A model's file address starts with its ID, so these would read a dataset or a Space.
+      ['models/datasets/squad', 'model'],
+      ['models/spaces/demo', 'model'],
+      ['datasets', 'model'],
+      ['https://huggingface.co/datasets', 'model'],
+      ['https://huggingface.co/models', 'model'],
+      ['datasets/spaces/demo', 'dataset'],
+      // The API address of a repository, copied whole.
+      ['https://huggingface.co/api/models/org/name', 'model'],
+      ['https://huggingface.co/api/datasets/org/name', 'dataset'],
+      // Fixed routes below /api/spaces/.
+      ['zero-gpu/quota', 'space'],
+      ['https://huggingface.co/spaces/zero-gpu/quota', 'space'],
+    ])('refuses %j as a %s and says it is an address of the Hub itself', (input, repoType) => {
+      const message = refusal(parseRepoId(repoType, input)).replace(input, '');
+      expect(message).toContain('names no repository');
+      expect(message).toContain('the Hub itself');
+    });
+
+    it.each([
+      'semantic-search',
+      'featured',
+      'hardware',
+      'templates',
+      'example-space',
+      'spaces/semantic-search',
+      'https://huggingface.co/spaces/semantic-search',
+      'https://huggingface.co/spaces/example-space/tree/main',
+      'hf://spaces/example-space',
+    ])('refuses %j as a Space, since every Space ID has a namespace', (input) => {
+      const message = refusal(parseRepoId('space', input)).replace(input, '');
+      expect(message).toContain('names no repository');
+      expect(message).toContain('namespace/name');
+    });
+
+    it.each<[string, RepoType]>([
+      ['semantic-search', 'model'],
+      ['templates', 'dataset'],
+      ['zero-gpu/quota', 'model'],
+      ['zero-gpu/demo', 'space'],
+      ['example-org/semantic-search', 'space'],
+      ['example-org/api', 'model'],
+      ['example-org/datasets', 'model'],
+      ['api-example/models', 'model'],
+      // The Hub's routes are lowercase, and other spellings are looked up as names.
+      ['API/models', 'model'],
+      ['Datasets/example-data', 'model'],
+    ])('accepts %j as a %s', (id, repoType) => {
+      expect(parseRepoId(repoType, id)).toEqual(accepted(id));
+    });
+
+    it.each<[string, RepoType, string]>([
+      ['models/datasets/squad', 'model', ': datasets is'],
+      ['https://huggingface.co/api/models/org/name', 'model', ': api is'],
+      ['zero-gpu/quota', 'space', ': zero-gpu/quota is'],
+    ])('names the part of %j that is the address', (input, repoType, words) => {
+      expect(refusal(parseRepoId(repoType, input))).toContain(words);
+    });
+
+    it('names both types first when a prefix contradicts repo_type', () => {
+      const message = refusal(parseRepoId('space', 'datasets/example-data'));
+      expect(message).toContain('names a dataset, not a space');
     });
   });
 

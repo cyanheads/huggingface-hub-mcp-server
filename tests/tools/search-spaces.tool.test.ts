@@ -105,16 +105,16 @@ describe('definition', () => {
       query: described({ ...text, maxLength: 200 }),
       author: described({ ...text, maxLength: 96 }),
       sdk: described({ ...text, enum: ['gradio', 'docker', 'static', 'streamlit'] }),
-      uses_model: described(text),
-      uses_dataset: described(text),
-      tags: described({ type: 'array', items: text, maxItems: 10 }),
+      uses_model: described({ ...text, maxLength: 300 }),
+      uses_dataset: described({ ...text, maxLength: 300 }),
+      tags: described({ type: 'array', items: { ...text, maxLength: 300 }, maxItems: 10 }),
       sort: described({
         ...text,
         enum: ['likes', 'trending', 'created', 'modified'],
         default: 'likes',
       }),
       limit: described({ type: 'integer', minimum: 1, default: 25 }),
-      cursor: described(text),
+      cursor: described({ ...text, maxLength: 6_000 }),
     });
   });
 });
@@ -214,10 +214,12 @@ describe('request', () => {
       uses_dataset: '\t',
       tags: '',
       sort: '',
+      limit: '',
       cursor: '',
     });
     expect(sent).toEqual([]);
     expect(url?.searchParams.get('sort')).toBe('likes');
+    expect(url?.searchParams.get('limit')).toBe('25');
     expect(data.appliedFilters).toEqual([]);
   });
 
@@ -235,6 +237,11 @@ describe('request', () => {
 
   it.each([
     [{ query: 'x'.repeat(201) }],
+    [{ author: 'x'.repeat(97) }],
+    [{ uses_model: 'x'.repeat(301) }],
+    [{ uses_dataset: 'x'.repeat(301) }],
+    [{ tags: ['mcp-server', 'x'.repeat(301)] }],
+    [{ cursor: 'x'.repeat(6_001) }],
     [{ sdk: 'react' }],
     [{ sort: 'downloads' }],
     [{ limit: 0 }],
@@ -522,7 +529,7 @@ describe('notice', () => {
     ],
     [
       { sdk: 'static', tags: ['mcp-server'] },
-      'No Spaces matched. Filters combine with AND; drop one and search again.',
+      'No Spaces matched. tags must match exactly, including case. Filters combine with AND; drop one and search again.',
     ],
     [{ sdk: 'static' }, 'No Spaces matched.'],
     [

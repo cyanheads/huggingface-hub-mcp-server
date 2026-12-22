@@ -4,6 +4,7 @@
  */
 
 import { inspect } from 'node:util';
+import { McpError } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext, type MockContextLogger } from '@cyanheads/mcp-ts-core/testing';
 import { logger } from '@cyanheads/mcp-ts-core/utils';
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from 'vitest';
@@ -27,14 +28,28 @@ const hub = scriptHub();
 
 const WHOAMI = '/api/whoami-v2';
 const SEARCH_PATH = '/api/models';
+const RECORD_PATH = '/api/models/example-org/example-model';
 const MINUTE_MS = 60_000;
-const HOUR_MS = 60 * MINUTE_MS;
+/** How long every outcome of a check holds. */
+const CHECK_HOLDS_MS = 10 * MINUTE_MS;
 
 const SEARCH: HubRequest = { operation: 'model search', quota: 'api', segments: ['api', 'models'] };
+
+const RECORD: HubRequest = {
+  operation: 'model record',
+  quota: 'api',
+  segments: ['api', 'models', 'example-org', 'example-model'],
+  target: { repo: { type: 'model', id: 'example-org/example-model' } },
+};
 
 const asModels: AnswerReader<HubModel[]> = {
   read: (answer) => readJson(answer, ModelSchema.array(), 'model search'),
   repositories: (repos) => repos,
+};
+
+const asModel: AnswerReader<HubModel> = {
+  read: (answer) => readJson(answer, ModelSchema, 'model record'),
+  repositories: (repo) => [repo],
 };
 
 const accepted = Response.json(UNPRIVILEGED_IDENTITY);
@@ -106,11 +121,11 @@ describe('an accepted token', () => {
     expect(warnings()).toEqual([]);
   });
 
-  it('is checked once an hour', async () => {
+  it('is checked every 10 minutes', async () => {
     const http = client();
     hub.on(WHOAMI, accepted);
     await tokenOnSearch(http);
-    vi.advanceTimersByTime(HOUR_MS - 1);
+    vi.advanceTimersByTime(CHECK_HOLDS_MS - 1);
     expect(await tokenOnSearch(http)).toBe(FAKE_TOKEN);
     expect(checksSent()).toBe(1);
 
@@ -124,7 +139,7 @@ describe('an accepted token', () => {
     const http = client();
     hub.on(WHOAMI, accepted);
     await tokenOnSearch(http);
-    vi.advanceTimersByTime(HOUR_MS);
+    vi.advanceTimersByTime(CHECK_HOLDS_MS);
     hub.on(WHOAMI, Response.json(fineGrained({ scoped: [{ permissions: ['repo.read'] }] })));
     expect(await tokenOnSearch(http)).toBeNull();
     expect(warnings()).toHaveLength(1);
@@ -169,8 +184,7 @@ describe('a refused token', () => {
     expect(await tokenOnSearch(http)).toBeNull();
     expect(warnings()).toHaveLength(1);
 
-    // The refusal is an answer, so it holds for the hour and not for the 10 minutes of a failed check.
-    vi.advanceTimersByTime(HOUR_MS - 1);
+    vi.advanceTimersByTime(CHECK_HOLDS_MS - 1);
     expect(await tokenOnSearch(http)).toBeNull();
     expect(checksSent()).toBe(1);
   });
@@ -189,11 +203,11 @@ describe('a refused token', () => {
     expect(inspect(warning.mock.calls, { depth: 10 })).not.toContain('fake');
   });
 
-  it('is checked again after an hour, and used if it qualifies by then', async () => {
+  it('is checked again after 10 minutes, and used if it qualifies by then', async () => {
     const http = client();
     hub.on(WHOAMI, Response.json(identity({ role: 'read' })));
     await tokenOnSearch(http);
-    vi.advanceTimersByTime(HOUR_MS - 1);
+    vi.advanceTimersByTime(CHECK_HOLDS_MS - 1);
     expect(await tokenOnSearch(http)).toBeNull();
     expect(checksSent()).toBe(1);
 
@@ -206,7 +220,7 @@ describe('a refused token', () => {
     const http = client();
     hub.on(WHOAMI, ...[1, 2].map(() => Response.json(identity({ role: 'read' }))));
     await tokenOnSearch(http);
-    vi.advanceTimersByTime(HOUR_MS);
+    vi.advanceTimersByTime(CHECK_HOLDS_MS);
     await tokenOnSearch(http);
     expect(checksSent()).toBe(2);
     expect(warnings()).toHaveLength(1);
@@ -241,7 +255,7 @@ describe('a check that gets no answer', () => {
       expect(await tokenOnSearch(http)).toBeNull();
       expect(warnings()).toEqual([]);
 
-      vi.advanceTimersByTime(10 * MINUTE_MS - 1);
+      vi.advanceTimersByTime(CHECK_HOLDS_MS - 1);
       expect(await tokenOnSearch(http)).toBeNull();
       expect(checksSent()).toBe(1);
 
@@ -258,7 +272,7 @@ describe('a check that gets no answer', () => {
     await vi.advanceTimersByTimeAsync(15_000);
     expect(await first).toBeNull();
 
-    vi.advanceTimersByTime(10 * MINUTE_MS - 1);
+    vi.advanceTimersByTime(CHECK_HOLDS_MS - 1);
     expect(await tokenOnSearch(http)).toBeNull();
     expect(checksSent()).toBe(1);
 
@@ -271,7 +285,7 @@ describe('a check that gets no answer', () => {
     const http = client();
     hub.on(WHOAMI, accepted);
     await tokenOnSearch(http);
-    vi.advanceTimersByTime(HOUR_MS);
+    vi.advanceTimersByTime(CHECK_HOLDS_MS);
     hub.on(WHOAMI, unreachable);
     expect(await tokenOnSearch(http)).toBeNull();
   });
@@ -326,9 +340,9 @@ describe('after an answer that showed private access', () => {
     return http;
   }
 
-  it('the token is unused until its next check, an hour after the last one', async () => {
-    const http = await setAside(20 * MINUTE_MS);
-    vi.advanceTimersByTime(40 * MINUTE_MS - 1);
+  it('the token is unused until its next check, 10 minutes after the last one', async () => {
+    const http = await setAside(4 * MINUTE_MS);
+    vi.advanceTimersByTime(6 * MINUTE_MS - 1);
     expect(await tokenOnSearch(http)).toBeNull();
     expect(checksSent()).toBe(1);
 
@@ -354,10 +368,208 @@ describe('after an answer that showed private access', () => {
     const pages = await Promise.all(
       [1, 2].map(() => http.request(SEARCH, asModels, createMockContext())),
     );
-    expect(pages.map(({ value }) => value.map(({ id }) => id))).toEqual([
+    expect(pages.map((repos) => repos.map(({ id }) => id))).toEqual([
       ['example-org/public'],
       ['example-org/public'],
     ]);
     expect(warnings()).toHaveLength(1);
+  });
+
+  it('a request that starts before the keyless repeat is answered goes out without the token', async () => {
+    const http = client();
+    const repeat = Promise.withResolvers<Response>();
+    hub.on(WHOAMI, accepted);
+    hub.on(SEARCH_PATH, secret, () => repeat.promise);
+    const first = http.request(SEARCH, asModels, createMockContext());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await tokenOnSearch(http)).toBeNull();
+    repeat.resolve(Response.json([]));
+    await first;
+  });
+});
+
+describe('after a request with the token was refused', () => {
+  const publicRecord = () => Response.json({ id: 'example-org/example-model', private: false });
+  const refusal = (status: number, headers: Record<string, string> = {}) =>
+    new Response('the Hub says no', { status, headers });
+  const disabled = refusal(403, {
+    'x-error-message': 'Access to this resource is disabled.',
+  });
+
+  /** A client whose token was accepted and used once. */
+  async function start(): Promise<HubHttp> {
+    const http = client();
+    hub.on(WHOAMI, accepted);
+    expect(await tokenOnSearch(http)).toBe(FAKE_TOKEN);
+    return http;
+  }
+
+  /** Reads the record, with the clock past every retry, and returns what came of it. */
+  async function readRecord(http: HubHttp): Promise<unknown> {
+    const outcome = http
+      .request(RECORD, asModel, createMockContext())
+      .then(({ id }) => id)
+      .catch((error: unknown) => (error instanceof McpError ? error.data?.reason : error));
+    await vi.advanceTimersByTimeAsync(30_000);
+    return await outcome;
+  }
+
+  /** Whether each request for the record carried the token. */
+  const recordTrail = () =>
+    hub.requests
+      .filter(({ path }) => path === RECORD_PATH)
+      .map(({ authorization }) => authorization !== undefined);
+
+  describe('for a record', () => {
+    it.each<[string, Response, Response, string]>([
+      ['401, then 401: a missing repository', refusal(401), refusal(401), 'repo_not_found'],
+      ['403, then 403: a disabled one', disabled, disabled, 'repo_disabled'],
+      ['403, then 401: a private one', refusal(403), refusal(401), 'repo_not_found'],
+      [
+        '401, then 404 with a code',
+        refusal(401),
+        refusal(404, { 'x-error-code': 'RepoNotFound' }),
+        'repo_not_found',
+      ],
+    ])('it stays in use when the repeat fails too: %s', async (_case, first, repeat, reason) => {
+      const http = await start();
+      hub.on(RECORD_PATH, first, repeat);
+      expect(await readRecord(http)).toBe(reason);
+      expect(recordTrail()).toEqual([true, false]);
+      expect(await tokenOnSearch(http)).toBe(FAKE_TOKEN);
+      expect(warnings()).toEqual([]);
+    });
+
+    it.each([
+      ['a 401', refusal(401)],
+      ['a 403', refusal(403)],
+      ['a 401 GatedRepo', refusal(401, { 'x-error-code': 'GatedRepo' })],
+    ])('it goes unused when the repeat succeeds after %s', async (_case, first) => {
+      const http = await start();
+      hub.on(RECORD_PATH, first, publicRecord());
+      expect(await readRecord(http)).toBe('example-org/example-model');
+      expect(recordTrail()).toEqual([true, false]);
+      expect(await tokenOnSearch(http)).toBeNull();
+      expect(warnings()).toHaveLength(1);
+    });
+
+    it.each<[string, Reply[], boolean[]]>([
+      ['a 429', [refusal(429, { ratelimit: '"api";r=0;t=60' })], [true, false]],
+      ['two 503s', [refusal(503), refusal(503)], [true, false, false]],
+      ['two network errors', [unreachable, unreachable], [true, false, false]],
+    ])(
+      'it stays in use when the repeat ends in %s, which says nothing about it',
+      async (_case, repeats, sent) => {
+        const http = await start();
+        hub.on(RECORD_PATH, refusal(401), ...repeats);
+        await readRecord(http);
+        expect(recordTrail()).toEqual(sent);
+        expect(await tokenOnSearch(http)).toBe(FAKE_TOKEN);
+        expect(warnings()).toEqual([]);
+      },
+    );
+
+    it('it goes unused when the repeat succeeds at its second attempt, which is keyless too', async () => {
+      const http = await start();
+      hub.on(RECORD_PATH, refusal(401), refusal(503), publicRecord());
+      expect(await readRecord(http)).toBe('example-org/example-model');
+      expect(recordTrail()).toEqual([true, false, false]);
+      expect(await tokenOnSearch(http)).toBeNull();
+    });
+
+    it('it stays in use, with no repeat, after a 404', async () => {
+      const http = await start();
+      hub.on(RECORD_PATH, refusal(404, { 'x-error-code': 'RepoNotFound' }));
+      expect(await readRecord(http)).toBe('repo_not_found');
+      expect(recordTrail()).toEqual([true]);
+      expect(await tokenOnSearch(http)).toBe(FAKE_TOKEN);
+    });
+
+    it('it stays in use when the caller leaves before the repeat is answered', async () => {
+      const http = await start();
+      const caller = new AbortController();
+      hub.on(RECORD_PATH, refusal(401), hang);
+      const left = http
+        .request(RECORD, asModel, createMockContext({ signal: caller.signal }))
+        .catch(() => 'left');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(recordTrail()).toEqual([true, false]);
+      caller.abort(new Error('the caller went away'));
+      expect(await left).toBe('left');
+      expect(await tokenOnSearch(http)).toBe(FAKE_TOKEN);
+    });
+
+    it('other requests carry it until the repeat succeeds, and none after', async () => {
+      const http = await start();
+      const repeat = Promise.withResolvers<Response>();
+      hub.on(RECORD_PATH, refusal(401), () => repeat.promise);
+      const record = http.request(RECORD, asModel, createMockContext());
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await tokenOnSearch(http)).toBe(FAKE_TOKEN);
+      repeat.resolve(publicRecord());
+      await record;
+      expect(await tokenOnSearch(http)).toBeNull();
+    });
+  });
+
+  describe('for two records at once', () => {
+    /** Reads both, each refused with the token before either repeat is answered. */
+    async function readBoth(http: HubHttp, ...repeats: Response[]): Promise<unknown[]> {
+      const both = Promise.withResolvers<void>();
+      const answers = repeats.map(
+        (repeat): Reply =>
+          () =>
+            both.promise.then(() => repeat),
+      );
+      hub.on(RECORD_PATH, refusal(401), refusal(401), ...answers);
+      const outcomes = Promise.allSettled(
+        repeats.map(() => http.request(RECORD, asModel, createMockContext())),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(recordTrail()).toEqual([true, true, false, false]);
+      both.resolve();
+      return (await outcomes).map(({ status }) => status);
+    }
+
+    it('it stays in use when both repeats fail', async () => {
+      const http = await start();
+      expect(await readBoth(http, refusal(401), refusal(401))).toEqual(['rejected', 'rejected']);
+      expect(await tokenOnSearch(http)).toBe(FAKE_TOKEN);
+    });
+
+    it('it goes unused when one repeat succeeds, whatever the other does', async () => {
+      const http = await start();
+      expect(await readBoth(http, publicRecord(), refusal(401))).toEqual(['fulfilled', 'rejected']);
+      expect(await tokenOnSearch(http)).toBeNull();
+      expect(warnings()).toHaveLength(1);
+    });
+
+    it('it is logged once when both succeed', async () => {
+      const http = await start();
+      await readBoth(http, publicRecord(), publicRecord());
+      expect(await tokenOnSearch(http)).toBeNull();
+      expect(warnings()).toHaveLength(1);
+    });
+  });
+
+  describe('for a search', () => {
+    it.each([401, 403])('it goes unused after a %i, even when the repeat fails', async (status) => {
+      const http = await start();
+      hub.on(SEARCH_PATH, refusal(status), refusal(status));
+      await expect(http.request(SEARCH, asModels, createMockContext())).rejects.toThrow();
+      expect(await tokenOnSearch(http)).toBeNull();
+      expect(warnings()).toHaveLength(1);
+    });
+
+    it('it goes unused before the repeat is answered', async () => {
+      const http = await start();
+      const repeat = Promise.withResolvers<Response>();
+      hub.on(SEARCH_PATH, refusal(401), () => repeat.promise);
+      const refused = http.request(SEARCH, asModels, createMockContext());
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await tokenOnSearch(http)).toBeNull();
+      repeat.resolve(Response.json([]));
+      await refused;
+    });
   });
 });

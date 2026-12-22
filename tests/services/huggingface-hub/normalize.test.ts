@@ -650,6 +650,32 @@ describe('unlisted_card_keys', () => {
     expect(dataset.unlisted_card_keys).toEqual(['base_model', 'app_file']);
     expect(spaceRecord({ cardData }).unlisted_card_keys).toEqual(['base_model', 'task_categories']);
   });
+
+  it('leaves out a key whose numbers and booleans are tags, as the Hub writes them', () => {
+    const cardData = { language: [2048, true], datasets: [1.5] };
+    expect(modelRecord({ cardData, tags: ['2048', 'true'] }).unlisted_card_keys).toEqual([
+      'datasets',
+    ]);
+  });
+
+  it.each<[string, unknown]>([
+    ['an object', { ja: true }],
+    ['an object with a toString of its own', [{ toString: 1 }]],
+    ['a list inside a list', ['en', ['ja']]],
+    ['a null in a list', ['en', null]],
+    ['a very deeply nested list', JSON.parse('['.repeat(50_000) + ']'.repeat(50_000))],
+  ])('names a key that holds %s, whatever the tags are', (_case, language) => {
+    const tags = ['en', 'ja', 'null', '', '[object Object]', 'license:mit'];
+    const record = modelRecord({ cardData: { language, license: 'mit' }, tags });
+    expect(record.unlisted_card_keys).toEqual(['language']);
+    expect(record.licenses).toEqual(['mit']);
+  });
+
+  it('checks a long list of numbers against a long list of tags within the time limit', () => {
+    const language = Array.from({ length: 40_000 }, (_, index) => index);
+    const tags = language.map(String).reverse();
+    expect(modelRecord({ cardData: { language }, tags }).unlisted_card_keys).toEqual([]);
+  });
 });
 
 describe('toStringList', () => {

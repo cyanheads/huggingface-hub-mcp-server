@@ -18,6 +18,10 @@
 /node_modules/.vitest-cache/
 /logs/
 /.cache/
+/.storage/
+/data/
+/*.sqlite*
+/repomix-output*
 /.tsbuildinfo*
 /.github/
 /.vscode/
@@ -25,6 +29,7 @@
 /.codex-plugin/
 /plugin.json
 /mcp.json
+/.mcp.json
 /CLAUDE.md
 /AGENTS.md
 /Dockerfile

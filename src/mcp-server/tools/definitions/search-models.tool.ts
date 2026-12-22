@@ -35,7 +35,9 @@ import {
   gatedInput,
   languageInput,
   licenseInput,
+  MAX_CHARS,
   nextCursorOutput,
+  optionalNumber,
   optionalText,
   queryInput,
   tagsInput,
@@ -52,15 +54,15 @@ export const searchModels = tool(TOOL, {
   input: z.object({
     query: queryInput,
     author: authorInput,
-    task: optionalText().describe(
+    task: optionalText(MAX_CHARS.filterValue).describe(
       'The primary task of the model, such as automatic-speech-recognition.',
     ),
-    library: optionalText().describe(
+    library: optionalText(MAX_CHARS.filterValue).describe(
       "Library the model is made for, such as transformers or diffusers. The Hub's own list is partial, so a value missing from it can still match.",
     ),
     language: languageInput,
     license: licenseInput,
-    base_model: optionalText().describe(
+    base_model: optionalText(MAX_CHARS.id).describe(
       'Current ID of a parent model; a former ID matches nothing. Returns the models derived from it.',
     ),
     base_model_relation: z
@@ -68,16 +70,16 @@ export const searchModels = tool(TOOL, {
       .describe(
         'How the models derive from base_model, which must be set too. The Hub can label a fine-tune as quantized, so omit it for a complete list.',
       ),
-    trained_on_dataset: optionalText().describe(
+    trained_on_dataset: optionalText(MAX_CHARS.id).describe(
       'ID of a dataset the author lists as training data. Matches only the spelling the author typed: squad and rajpurkar/squad find different models.',
     ),
     arxiv_id: arxivIdInput,
-    min_parameters: wholeNumber(0)
-      .optional()
-      .describe('Fewest parameters, as a whole number: 7000000000 for 7 billion.'),
-    max_parameters: wholeNumber(0)
-      .optional()
-      .describe('Most parameters, as a whole number: 7000000000 for 7 billion.'),
+    min_parameters: optionalNumber(wholeNumber(0).optional()).describe(
+      'Fewest parameters, as a whole number: 7000000000 for 7 billion.',
+    ),
+    max_parameters: optionalNumber(wholeNumber(0).optional()).describe(
+      'Most parameters, as a whole number: 7000000000 for 7 billion.',
+    ),
     gated: gatedInput,
     tags: tagsInput.describe(
       'Other tags a model must carry, up to 10, each exactly as a record shows it, such as gguf, custom_code, or region:us.',

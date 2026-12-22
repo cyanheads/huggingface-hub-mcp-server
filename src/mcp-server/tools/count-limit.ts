@@ -6,6 +6,7 @@
 import { z } from '@cyanheads/mcp-ts-core';
 import { createCounter, logger, requestContextService } from '@cyanheads/mcp-ts-core/utils';
 import { getServerConfig } from '@/config/server-config.js';
+import { optionalNumber, wholeNumber } from './schema-helpers.js';
 
 /** Most rows the Hub returns on one page of a search or a file listing. */
 export const HUB_PAGE_CAP = 1_000;
@@ -25,11 +26,12 @@ export interface AppliedLimit {
  * @throws {McpError} `ConfigurationError` when the server's environment is malformed, since this reads the configuration while the tool modules load.
  */
 export function countLimit(cap: number | undefined, defaultCount: number) {
-  const count = z.number().int().min(1);
-  return cap === undefined || getServerConfig().clampLimits
-    ? // `.int()` alone advertises `maximum: 9007199254740991`.
-      count.default(defaultCount).meta({ maximum: undefined })
-    : count.max(cap).default(defaultCount);
+  const count = wholeNumber(1);
+  return optionalNumber(
+    cap === undefined || getServerConfig().clampLimits
+      ? count.default(defaultCount)
+      : z.number().int().min(1).max(cap).default(defaultCount),
+  );
 }
 
 /**

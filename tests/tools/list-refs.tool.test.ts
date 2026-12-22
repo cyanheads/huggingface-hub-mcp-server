@@ -14,6 +14,7 @@ import {
   expectFailure,
   failTool,
   HOSTILE_LINE,
+  HOSTILE_TEXT,
   json,
   quotaSpent,
   shownAs,
@@ -110,7 +111,7 @@ describe('definition', () => {
       repo_id: described(text),
       name_contains: described({ ...text, maxLength: 200 }),
       limit: described({ type: 'integer', minimum: 1, default: 25 }),
-      cursor: described(text),
+      cursor: described({ ...text, maxLength: 6_000 }),
     });
   });
 });
@@ -248,17 +249,24 @@ describe('refs', () => {
   });
 
   it('carries text that looks like Markdown unchanged in every field', async () => {
-    const hostile = { name: HOSTILE_LINE, ref: `${HOSTILE_LINE} ref`, targetCommit: HOSTILE_LINE };
-    hub.answer(PATH, json({ branches: [hostile], tags: checkpoints(1), converts: [hostile] }));
+    const hostile = (text: string) => ({ name: text, ref: `${text} ref`, targetCommit: text });
+    hub.answer(
+      PATH,
+      json({
+        branches: [hostile(HOSTILE_LINE)],
+        tags: checkpoints(1),
+        converts: [hostile(HOSTILE_TEXT)],
+      }),
+    );
     const { content, data } = await callList(listRefs, ARGS);
     expect(data.refs).toStrictEqual([
       { kind: 'branch', name: HOSTILE_LINE, revision: HOSTILE_LINE, commit: HOSTILE_LINE },
       { kind: 'tag', name: 'step-0', revision: 'step-0', commit: commitOf(0) },
       {
         kind: 'convert',
-        name: HOSTILE_LINE,
-        revision: `${HOSTILE_LINE} ref`,
-        commit: HOSTILE_LINE,
+        name: HOSTILE_TEXT,
+        revision: `${HOSTILE_TEXT} ref`,
+        commit: HOSTILE_TEXT,
       },
     ]);
     expect(content.rows).toEqual(data.refs.map(shown));
@@ -456,6 +464,7 @@ describe('failures', () => {
     [{ repo_type: 'collection', repo_id: 'a/b' }, 'repo_type'],
     [{ ...ARGS, limit: 0 }, 'limit'],
     [{ ...ARGS, name_contains: 'x'.repeat(201) }, 'name_contains'],
+    [{ ...ARGS, cursor: 'x'.repeat(6_001) }, 'cursor'],
     [{ ...ARGS, include_pull_requests: true }, 'include_pull_requests'],
   ])('refuses arguments outside the schema without a request: %j', async (args, field) => {
     const failure = await failTool(listRefs, args);

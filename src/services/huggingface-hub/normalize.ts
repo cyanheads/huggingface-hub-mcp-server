@@ -195,16 +195,19 @@ const LINKED_BASE_MODEL = /^base_model:[^:]+$/;
 /**
  * Whether a record shows what the card says under `key`. The Hub links only the base models it can find, so a card that names more than it links has some the record lacks. A former ID counts as linked: the Hub gives the current one in its place.
  */
-function isShown(type: RepoType, key: string, value: unknown, tags: readonly string[]): boolean {
+function isShown(type: RepoType, key: string, value: unknown, tags: ReadonlySet<string>): boolean {
   if (!SHOWN_CARD_KEYS[type].has(key)) return false;
   if (value === null) return true;
   if (TEXT_CARD_KEYS.has(key)) return typeof value === 'string';
   const items: unknown[] = [value].flat();
   if (key === 'base_model') {
-    return items.length <= tags.filter((tag) => LINKED_BASE_MODEL.test(tag)).length;
+    return items.length <= [...tags].filter((tag) => LINKED_BASE_MODEL.test(tag)).length;
   }
-  // YAML reads an unquoted `no` as false, which no list of a record can hold.
-  return items.every((item) => typeof item === 'string' || tags.includes(String(item)));
+  return items.every((item) => {
+    if (typeof item === 'string') return true;
+    // YAML reads an unquoted `no` as false, which no list of a record can hold. A number or a boolean can still be a tag. An object or a list cannot, and converting one to text can throw.
+    return (typeof item === 'number' || typeof item === 'boolean') && tags.has(String(item));
+  });
 }
 
 /** Where a record was read from: the address its request ended on. */
@@ -217,22 +220,26 @@ const recordBase = <T extends RepoType>(
   repo: HubModelRecord | HubDatasetRecord | HubSpaceRecord,
   card: Record<string, unknown>,
   source: RecordSource,
-) => ({
-  ...source,
-  repo_type: type,
-  commit: repo.sha,
-  disabled: repo.disabled,
-  license_name: cardText(card, 'license_name'),
-  license_link: cardText(card, 'license_link'),
-  stored_bytes_all_revisions: repo.usedStorage,
-  tags: repo.tags ?? [],
-  arxiv_ids: tagValues(repo.tags, 'arxiv:'),
-  dois: tagValues(repo.tags, 'doi:'),
-  unlisted_card_keys: Object.entries(card)
-    .filter(([key, value]) => !isShown(type, key, value, repo.tags ?? []))
-    .map(([key]) => key),
-  ...rowBase(repo),
-});
+) => {
+  const tags = repo.tags ?? [];
+  const tagSet = new Set(tags);
+  return {
+    ...source,
+    repo_type: type,
+    commit: repo.sha,
+    disabled: repo.disabled,
+    license_name: cardText(card, 'license_name'),
+    license_link: cardText(card, 'license_link'),
+    stored_bytes_all_revisions: repo.usedStorage,
+    tags,
+    arxiv_ids: tagValues(repo.tags, 'arxiv:'),
+    dois: tagValues(repo.tags, 'doi:'),
+    unlisted_card_keys: Object.entries(card)
+      .filter(([key, value]) => !isShown(type, key, value, tagSet))
+      .map(([key]) => key),
+    ...rowBase(repo),
+  };
+};
 
 /** `language:` tags, else the card's own list: models tag languages with bare codes that nothing marks as languages. */
 function toLanguages(tags: readonly string[] | undefined, card: Record<string, unknown>): string[] {

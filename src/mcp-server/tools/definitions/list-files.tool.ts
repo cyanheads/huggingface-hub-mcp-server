@@ -26,6 +26,7 @@ import {
   cursorInput,
   folderPathInput,
   nextCursorOutput,
+  optionalFlag,
   repoIdInput,
   repoOutput,
   repoTypeInput,
@@ -51,16 +52,12 @@ export const listFiles = tool(TOOL, {
     repo_id: repoIdInput,
     revision: revisionInput,
     path: folderPathInput,
-    recursive: z
-      .boolean()
-      .default(false)
-      .describe('true to list everything under the folder at any depth.'),
-    include_last_commit: z
-      .boolean()
-      .default(false)
-      .describe(
-        `true to add the commit that last changed each entry. Lowers the most entries per page to ${COMMIT_PAGE_CAP}.`,
-      ),
+    recursive: optionalFlag(z.boolean().default(false)).describe(
+      'true to list everything under the folder at any depth.',
+    ),
+    include_last_commit: optionalFlag(z.boolean().default(false)).describe(
+      `true to add the commit that last changed each entry. Lowers the most entries per page to ${COMMIT_PAGE_CAP}.`,
+    ),
     limit: countLimit(HUB_PAGE_CAP, 25).describe(
       `Entries to return per page, at most ${HUB_PAGE_CAP}, or ${COMMIT_PAGE_CAP} with include_last_commit.`,
     ),

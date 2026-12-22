@@ -192,7 +192,7 @@ describe('definition', () => {
       recursive: described({ type: 'boolean', default: false }),
       include_last_commit: described({ type: 'boolean', default: false }),
       limit: described({ type: 'integer', minimum: 1, default: 25 }),
-      cursor: described({ type: 'string' }),
+      cursor: described({ type: 'string', maxLength: 6_000 }),
     });
   });
 });
@@ -220,6 +220,8 @@ describe('request', () => {
       'expand=true&limit=7&recursive=true',
     ],
     [{ recursive: 'true', include_last_commit: 'false', limit: '7' }, 'limit=7&recursive=true'],
+    [{ recursive: ' True', include_last_commit: 'FALSE', limit: ' 7 ' }, 'limit=7&recursive=true'],
+    [{ recursive: '', include_last_commit: ' ', limit: '' }, 'limit=25'],
   ])('sends %j as the Hub names it', async (args, query) => {
     answerRoot();
     await list(args);
@@ -286,6 +288,7 @@ describe('request', () => {
     [{ limit: 2.5 }, 'limit'],
     [{ recursive: 'deep' }, 'recursive'],
     [{ repo_type: 'collection' }, 'repo_type'],
+    [{ cursor: 'x'.repeat(6_001) }, 'cursor'],
     [{ depth: 2 }, 'depth'],
   ])('refuses arguments outside the schema without a request: %j', async (args, named) => {
     const failure = await failTool(listFiles, { ...REPO, ...args });
@@ -408,7 +411,7 @@ describe('entries', () => {
   });
 
   it('carry names and titles that look like Markdown unchanged', async () => {
-    const lastCommit = { id: 'a`b', title: HOSTILE_TEXT, date: '2026-01-01T00:00:00.000Z' };
+    const lastCommit = { id: HOSTILE_TEXT, title: HOSTILE_TEXT, date: '2026-01-01T00:00:00.000Z' };
     const names = [HOSTILE_LINE, HOSTILE_TEXT, ' - a', '# b', '1. c', 'd\\', '**Path:** e | f'];
     answerRoot(
       json([
@@ -420,7 +423,7 @@ describe('entries', () => {
     const { entries } = await list({ include_last_commit: true });
     expect(paths(entries)).toEqual([...names, 'g', '日本語/é 😀']);
     expect(entries[0]?.last_commit).toEqual({
-      commit: 'a`b',
+      commit: HOSTILE_TEXT,
       title: HOSTILE_TEXT,
       date: '2026-01-01T00:00:00.000Z',
     });
@@ -775,6 +778,16 @@ describe('failures', () => {
   ])('give invalid_path for %j, without a request', async (path) => {
     const failure = await failTool(listFiles, { ...REPO, path });
     expectFailure(failure, refused('invalid_path'));
+    expect(hub.requests()).toEqual([]);
+  });
+
+  it.each([
+    ['spaces', ' '],
+    ['line breaks', '\n'],
+  ])('give invalid_path for a name after a very long run of %s', async (_case, space) => {
+    const failure = await failTool(listFiles, { ...REPO, path: `${space.repeat(100_000)}onnx` });
+    expectFailure(failure, refused('invalid_path'));
+    expect(failure.message).toContain('at most 1024 characters');
     expect(hub.requests()).toEqual([]);
   });
 

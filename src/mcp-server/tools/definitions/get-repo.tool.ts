@@ -23,6 +23,7 @@ import {
 import {
   activityOutput,
   downloadOutput,
+  optionalFlag,
   repoIdInput,
   repoOutput,
   repoTypeInput,
@@ -37,17 +38,14 @@ function group(title: string, ...lines: readonly string[]): string | undefined {
 export const getRepo = tool('hfhub_get_repo', {
   title: 'Get Hub repository',
   description:
-    "Read one public model, dataset, or Space on the Hugging Face Hub: declared license and its link, gating, current commit, size, downloads, likes, papers, languages, and every tag. Models add task, library, parameter counts, base models, training datasets, and counts of derived models. Datasets add tasks, row-count bucket, modalities, and formats. Spaces add SDK and version, entry file, hardware, running state, app URL, and linked models and datasets. Set security_scan to true to include files the Hub's malware and pickle scanners flagged. An old or re-cased ID resolves to the current one. Read the README with hfhub_read_card, a license or configuration file with hfhub_read_file, and list files with hfhub_list_files.",
+    "Read one public model, dataset, or Space on the Hugging Face Hub: declared license and its link, current commit, size, likes, papers, and every tag. Models and datasets add gating, downloads, and languages. Models also add task, library, parameter counts, base models, training datasets, and counts of derived models. Datasets also add tasks, row-count bucket, modalities, and formats. Spaces add SDK and version, entry file, hardware, running state, app URL, and linked models and datasets. Set security_scan to true to include files the Hub's malware and pickle scanners flagged. An old or re-cased ID resolves to the current one. Read the README with hfhub_read_card, a license or configuration file with hfhub_read_file, and list files with hfhub_list_files.",
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     repo_type: repoTypeInput,
     repo_id: repoIdInput,
-    security_scan: z
-      .boolean()
-      .default(false)
-      .describe(
-        "Also read the Hub's malware and pickle scan of the current commit. Takes about a second more, so ask for it only when it matters.",
-      ),
+    security_scan: optionalFlag(z.boolean().default(false)).describe(
+      "Also read the Hub's malware and pickle scan of the current commit. Takes about a second more, so ask for it only when it matters.",
+    ),
   }),
   output: z.object({
     ...repoOutput,

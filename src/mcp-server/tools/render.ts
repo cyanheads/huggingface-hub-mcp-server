@@ -16,8 +16,11 @@ export type FieldValue = boolean | Markdown | number | readonly string[] | strin
 /** Fields by label, in the order they are shown. An undefined one is left out. */
 export type Fields = Readonly<Record<string, FieldValue>>;
 
-/** `value` as an inline code span that reads back unchanged, for text a caller copies into another call. */
-export const codeSpan = (value: string): string => markdown().inlineCode(value).build();
+/**
+ * `value` as an inline code span that reads back unchanged, for text a caller copies into another call. A value with a line break is escaped as text instead: a span turns a line break into a space, and a blank line ends it.
+ */
+export const codeSpan = (value: string): string =>
+  /[\r\n]/.test(value) ? escapeMarkdownInline(value) : markdown().inlineCode(value).build();
 
 /** {@link codeSpan} as a field: a revision, a commit hash, or an exact input value. */
 export const code = (value: string | undefined): Markdown | undefined =>

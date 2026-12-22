@@ -21,12 +21,12 @@ describe('ResponseCache', () => {
   async function read(
     cache: ResponseCache,
     url: string,
-    { sizeBytes = 100, ttlMs = TTL_MS, value = `value of ${url}` } = {},
-  ): Promise<{ loaded: boolean; value: string }> {
+    { ttlMs = TTL_MS, value = `value of ${url}` as unknown } = {},
+  ): Promise<{ loaded: boolean; value: unknown }> {
     let loaded = false;
     const result = await cache.getOrLoad(url, ttlMs, async () => {
       loaded = true;
-      return { sizeBytes, value };
+      return value;
     });
     return { loaded, value: result };
   }
@@ -89,30 +89,46 @@ describe('ResponseCache', () => {
     expect((await read(cache, 'b')).loaded).toBe(true);
   });
 
-  /** The design gives 4 MB for one entry and 64 MB in total. The sizes here fall on the same side of each limit whether a megabyte is 1,000,000 bytes or 1,048,576. */
+  /** One entry may take 4 MiB and all of them 64 MiB, at 2 bytes for each character of text. */
   describe('size limits', () => {
-    const LARGEST_KEPT = 4_000_000;
-    const TOO_LARGE = 4_194_305;
+    /** Text that takes `megabytes` million bytes in memory. */
+    const textOf = (megabytes: number): string => 'x'.repeat((megabytes * 1_000_000) / 2);
+    const LARGEST_KEPT = textOf(4);
+    const TOO_LARGE = 'x'.repeat(2_097_153);
 
-    it('keeps an entry of 4 MB', async () => {
+    it('keeps a text of 4 MiB, which is 2,097,152 characters', async () => {
       const cache = new ResponseCache();
-      await read(cache, 'a', { sizeBytes: LARGEST_KEPT });
+      await read(cache, 'a', { value: 'x'.repeat(2_097_152) });
       expect((await read(cache, 'a')).loaded).toBe(false);
     });
 
-    it('returns a larger one without keeping it', async () => {
+    it('returns a longer one without keeping it', async () => {
       const cache = new ResponseCache();
-      expect(await read(cache, 'a', { sizeBytes: TOO_LARGE, value: 'big' })).toEqual({
+      expect(await read(cache, 'a', { value: TOO_LARGE })).toEqual({
         loaded: true,
-        value: 'big',
+        value: TOO_LARGE,
       });
       expect((await read(cache, 'a')).loaded).toBe(true);
+    });
+
+    it.each<[string, unknown, boolean]>([
+      ['text below lists and objects', { rows: [{ tags: ['a', LARGEST_KEPT] }] }, true],
+      ['too much text below lists and objects', { rows: [{ tags: ['a', TOO_LARGE] }] }, false],
+      ['texts that are too much together', { rows: [textOf(2), { path: textOf(3) }] }, false],
+      ['half a million numbers', Array.from({ length: 500_000 }, (_, index) => index), true],
+      ['more numbers than that', Array.from({ length: 525_000 }, (_, index) => index), false],
+      ['an empty page', { rows: [] }, true],
+      ['null', null, true],
+    ])('counts %s', async (_case, value, isKept) => {
+      const cache = new ResponseCache();
+      await read(cache, 'a', { value });
+      expect((await read(cache, 'a')).loaded).toBe(!isKept);
     });
 
     /** Sixteen entries of 4 MB: all that the cache holds. */
     async function fill(cache: ResponseCache): Promise<string[]> {
       const urls = Array.from({ length: 16 }, (_, index) => `full-${index}`);
-      for (const url of urls) await read(cache, url, { sizeBytes: LARGEST_KEPT });
+      for (const url of urls) await read(cache, url, { value: LARGEST_KEPT });
       return urls;
     }
 
@@ -120,7 +136,7 @@ describe('ResponseCache', () => {
     async function keptOf(cache: ResponseCache, urls: string[]): Promise<string[]> {
       const kept: string[] = [];
       for (const url of urls) {
-        if (!(await read(cache, url, { sizeBytes: TOO_LARGE })).loaded) kept.push(url);
+        if (!(await read(cache, url, { value: TOO_LARGE })).loaded) kept.push(url);
       }
       return kept;
     }
@@ -134,7 +150,7 @@ describe('ResponseCache', () => {
     it('drops the oldest entry when another one no longer fits', async () => {
       const cache = new ResponseCache();
       const urls = await fill(cache);
-      await read(cache, 'one more', { sizeBytes: LARGEST_KEPT });
+      await read(cache, 'one more', { value: LARGEST_KEPT });
       expect(await keptOf(cache, [...urls, 'one more'])).toEqual([...urls.slice(1), 'one more']);
     });
 
@@ -142,18 +158,18 @@ describe('ResponseCache', () => {
       const cache = new ResponseCache();
       const urls = await fill(cache);
       await read(cache, 'full-0');
-      await read(cache, 'one more', { sizeBytes: LARGEST_KEPT });
+      await read(cache, 'one more', { value: LARGEST_KEPT });
       expect(await keptOf(cache, urls)).toEqual(urls.filter((url) => url !== 'full-1'));
     });
 
     it('drops as many entries as the new one needs', async () => {
       const cache = new ResponseCache();
-      await read(cache, 'small', { sizeBytes: 500_000 });
+      await read(cache, 'small', { value: textOf(0.5) });
       const large = Array.from({ length: 15 }, (_, index) => `large-${index}`);
-      for (const url of large) await read(cache, url, { sizeBytes: LARGEST_KEPT });
-      await read(cache, 'medium', { sizeBytes: 3_500_000 });
+      for (const url of large) await read(cache, url, { value: LARGEST_KEPT });
+      await read(cache, 'medium', { value: textOf(3.5) });
       // Without the small entry alone, 67.5 MB would remain.
-      await read(cache, 'one more', { sizeBytes: LARGEST_KEPT });
+      await read(cache, 'one more', { value: LARGEST_KEPT });
       expect(await keptOf(cache, ['small', ...large, 'medium', 'one more'])).toEqual([
         ...large.slice(1),
         'medium',
@@ -163,11 +179,11 @@ describe('ResponseCache', () => {
 
     it('stops counting an entry once a newer copy replaces it', async () => {
       const cache = new ResponseCache();
-      await read(cache, 'short', { sizeBytes: LARGEST_KEPT, ttlMs: 1_000 });
+      await read(cache, 'short', { ttlMs: 1_000, value: LARGEST_KEPT });
       const others = Array.from({ length: 15 }, (_, index) => `other-${index}`);
-      for (const url of others) await read(cache, url, { sizeBytes: LARGEST_KEPT });
+      for (const url of others) await read(cache, url, { value: LARGEST_KEPT });
       vi.advanceTimersByTime(1_000);
-      await read(cache, 'short', { sizeBytes: LARGEST_KEPT });
+      await read(cache, 'short', { value: LARGEST_KEPT });
       expect(await keptOf(cache, [...others, 'short'])).toEqual([...others, 'short']);
     });
 

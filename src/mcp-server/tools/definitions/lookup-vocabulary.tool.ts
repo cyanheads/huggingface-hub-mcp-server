@@ -15,7 +15,7 @@ import {
 import { countLimit } from '../count-limit.js';
 import { offsetCursor, pageRows } from '../cursor.js';
 import { EMPTY_PAGE_NOTICE, joinNotices } from '../notices.js';
-import { code, codeSpan, fieldLine, joinBlocks, nextPageLine } from '../render.js';
+import { code, codeSpan, fieldLine, joinBlocks, joinLines, nextPageLine } from '../render.js';
 import {
   cursorInput,
   foldEnum,
@@ -178,16 +178,16 @@ export const lookupVocabulary = tool(TOOL, {
           'Search input': code(result.filter_input),
           'Read from the Hub': result.fetched_at,
         }),
-        result.entries
-          .map(
+        joinLines(
+          ...result.entries.map(
             (entry) =>
               `- ${codeSpan(entry.value)} | ${fieldLine({
                 Label: entry.label,
                 Tag: code(entry.tag),
                 Group: entry.group,
               })}`,
-          )
-          .join('\n'),
+          ),
+        ),
         nextPageLine(result.next_cursor),
       ),
     },

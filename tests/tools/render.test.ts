@@ -122,6 +122,34 @@ describe('codeSpan and code', () => {
     expect(line?.fields).toEqual({ After: text });
   });
 
+  // A code span reads a line break as a space, and a blank line ends the paragraph it is in.
+  it.each([
+    ['one line break', '1K<n<10K\nrows'],
+    ['a blank line before a heading and a link', 'n<1K\n\n## Note\n\n[x](https://example.com)'],
+    ['a blank line of spaces', 'n<1K\n  \n- item'],
+    ['line breaks at both ends', '\nn<1K\n'],
+    ['backticks around a line break', '`a`\n``b``'],
+  ])('gives back a value that holds %s, as escaped text', (_case, text) => {
+    expect(fieldsOf(fieldLine({ First: code(text), After: 1 }))).toEqual({
+      First: text,
+      After: '1',
+    });
+    const [line, ...others] = readMarkdown(`${codeSpan(text)} | **After:** 1`);
+    expect(others).toEqual([]);
+    expect(line).toMatchObject({ kind: 'text', text, codes: [], fields: { After: '1' } });
+  });
+
+  it.each(['n<1K\r\n\r\n## Note', 'n<1K\r\r## Note'])(
+    'reads the carriage returns of %j as line breaks, as every field does',
+    (text) => {
+      const broken = 'n<1K\n\n## Note';
+      expect(fieldsOf(fieldLine({ Code: code(text), Text: text }))).toEqual({
+        Code: broken,
+        Text: broken,
+      });
+    },
+  );
+
   it('is absent for an absent value', () => {
     expect(code(undefined)).toBeUndefined();
   });

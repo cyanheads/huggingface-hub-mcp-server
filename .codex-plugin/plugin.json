@@ -1,7 +1,7 @@
 {
   "name": "huggingface-hub-mcp-server",
   "version": "0.1.0",
-  "description": "Search Hugging Face models, datasets, and Spaces by task, library, or license; read repository metadata, model and dataset cards, and files via MCP. STDIO or Streamable HTTP.",
+  "description": "Search Hugging Face models, datasets, and Spaces; check licenses and model lineage; read repository metadata, cards, and files via MCP. STDIO or Streamable HTTP.",
   "author": {
     "name": "cyanheads",
     "email": "casey@caseyjhand.com",
@@ -22,8 +22,8 @@
   "mcpServers": "./.codex-plugin/mcp.json",
   "interface": {
     "displayName": "huggingface-hub-mcp-server",
-    "shortDescription": "Search Hugging Face models, datasets, and Spaces; read repository metadata, cards, and files.",
-    "longDescription": "Search Hugging Face models, datasets, and Spaces by task, library, or license; read repository metadata, model and dataset cards, and files via MCP. STDIO or Streamable HTTP.",
+    "shortDescription": "Search Hugging Face models, datasets, and Spaces; check licenses and model lineage; read repository metadata, cards, and files via MCP. STDIO or Streamable HTTP.",
+    "longDescription": "Read-only access to public models, datasets, and Spaces on the Hugging Face Hub. An agent can search them, open a repository's record and README, list its files, branches, and tags, and read its text files at a chosen commit. That answers questions such as which speech recognition models are downloaded most and under which declared licenses, what a model was derived from, which files a repository holds and how large they are, or which Spaces use a given dataset. No API key is needed. The server writes nothing, runs no inference, and does not download weights.",
     "developerName": "cyanheads",
     "category": "research",
     "capabilities": [

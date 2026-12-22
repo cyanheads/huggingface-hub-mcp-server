@@ -70,12 +70,18 @@ describe('countLimit', () => {
     expect(countLimit(1_000, 10).parse(undefined)).toBe(10);
   });
 
+  it('reads a blank as the default, and digits sent as text as a number', async () => {
+    const { countLimit } = await loadCountLimit();
+    expect(countLimit(1_000, 10).parse(' ')).toBe(10);
+    expect(countLimit(1_000, 10).parse('30')).toBe(30);
+  });
+
   it.each([1, 1_000, 1_001, 5_000_000])('lets %i through to be capped later', async (value) => {
     const { countLimit } = await loadCountLimit();
     expect(countLimit(1_000, 25).parse(value)).toBe(value);
   });
 
-  it.each([0, -1, 2.5, Number.NaN, Number.POSITIVE_INFINITY, '10', null])(
+  it.each([0, -1, 2.5, Number.NaN, Number.POSITIVE_INFINITY, 'ten', '0', null])(
     'rejects %j',
     async (value) => {
       const { countLimit } = await loadCountLimit();

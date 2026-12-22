@@ -79,6 +79,7 @@ export interface SearchOutcome {
     base_model?: string | undefined;
     cursor?: string | undefined;
     query?: string | undefined;
+    tags?: readonly string[] | undefined;
     trained_on_dataset?: string | undefined;
     uses_dataset?: string | undefined;
     uses_model?: string | undefined;
@@ -117,6 +118,7 @@ export function searchNotice({
       'Authors type dataset IDs by hand, so try the name without its namespace.',
     (input.uses_model ?? input.uses_dataset) !== undefined &&
       'A Space can link a repository by a former ID, so try that spelling too.',
+    input.tags !== undefined && 'tags must match exactly, including case.',
     appliedFilters.length > 1 && 'Filters combine with AND; drop one and search again.',
   );
 }

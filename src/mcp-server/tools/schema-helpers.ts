@@ -1,5 +1,5 @@
 /**
- * @fileoverview Inputs and output fields that several tools share. Form clients send every unset field as `''`, so each optional string, enum, and list here reads a blank as unset; optional numbers and booleans stay unwrapped, because the framework repairs `"25"` and `"true"` only on fields without a preprocess.
+ * @fileoverview Inputs and output fields that several tools share. Form clients send every unset field as `''`, so each optional input here reads a blank as unset.
  * @module mcp-server/tools/schema-helpers
  */
 
@@ -50,12 +50,42 @@ export function toList(value: unknown): unknown {
   return kept.length > 0 ? kept : undefined;
 }
 
-/** An optional one-line text input. */
-export const optionalText = (maxChars?: number) =>
-  z.preprocess(
-    toOneLine,
-    (maxChars === undefined ? z.string() : z.string().max(maxChars)).optional(),
-  );
+/** Most characters a text input takes, by what it holds. Each is well above the longest real value, which docs/design.md gives. */
+export const MAX_CHARS = {
+  /** Words to look for in names. */
+  words: 200,
+  /** The Hub's own limit for a user or organization. */
+  namespace: 96,
+  /** A value or label from a tag list, with or without its prefix. */
+  filterValue: 200,
+  /** A repository or arXiv ID, or the web address of one. */
+  id: 300,
+  /** A whole tag. The longest hold a repository ID. */
+  tag: 300,
+  /** A `next_cursor` around the longest Hub token it can hold. */
+  cursor: 6_000,
+} as const;
+
+/** An optional one-line text input. The limit counts what is left after trimming. */
+export const optionalText = (maxChars: number) =>
+  z.preprocess(toOneLine, z.string().max(maxChars).optional());
+
+/**
+ * Wraps a number input so that a blank reads as unset. Digits sent as text are read here too, because the framework repairs those only on a field without a preprocess.
+ */
+export const optionalNumber = <T extends z.ZodType>(number: T) =>
+  z.preprocess((value) => {
+    const given = blankToUndefined(value);
+    return typeof given === 'string' && /^\d+$/.test(given) ? Number(given) : given;
+  }, number);
+
+/** Wraps a boolean input as {@link optionalNumber} does a number. */
+export const optionalFlag = <T extends z.ZodType>(flag: T) =>
+  z.preprocess((value) => {
+    const given = blankToUndefined(value);
+    const word = typeof given === 'string' ? given.toLowerCase() : given;
+    return word === 'true' || word === 'false' ? word === 'true' : given;
+  }, flag);
 
 /** An integer of at least `minimum` that advertises no maximum; `.int()` alone advertises 9007199254740991. */
 export const wholeNumber = (minimum: number) =>
@@ -85,12 +115,12 @@ export const revisionInput = z
     'Branch, tag, commit hash, or ref such as refs/convert/parquet. A commit hash keeps later calls on the same version.',
   );
 
-/** `path` of a folder: a blank or `/` is the root, which reads as unset. The handler checks the rest with `parsePath`. */
+/** `path` of a folder: a blank or `/` is the root, which reads as unset. The handler checks the rest, untrimmed, with `parsePath`. */
 export const folderPathInput = z
-  .preprocess(
-    (value) => (typeof value === 'string' && /^\s*\/?\s*$/.test(value) ? undefined : value),
-    z.string().optional(),
-  )
+  .preprocess((value) => {
+    const path = blankToUndefined(value);
+    return path === undefined || path === '/' ? undefined : value;
+  }, z.string().optional())
   .describe('Folder to list, relative to the repository root. Omit for the root.');
 
 /** `sections` of a README. Digits sent as text are read as numbers here, which the framework does not do behind a preprocess. */
@@ -106,12 +136,12 @@ export const sectionsInput = z
   );
 
 /** `cursor` of any list. */
-export const cursorInput = optionalText().describe(
+export const cursorInput = optionalText(MAX_CHARS.cursor).describe(
   'next_cursor from the page before. Send it with the same arguments; only limit may change.',
 );
 
 /** `name_contains` of a list this server filters itself, with {@link wordMatcher}. */
-export const nameContainsInput = optionalText(200).describe(
+export const nameContainsInput = optionalText(MAX_CHARS.words).describe(
   'Words to look for. Every word must appear; case and accents are ignored.',
 );
 
@@ -128,29 +158,29 @@ export function wordMatcher(filter: string): (...texts: readonly string[]) => bo
 }
 
 /** Search inputs with one meaning on every search tool. */
-export const queryInput = optionalText(200).describe(
+export const queryInput = optionalText(MAX_CHARS.words).describe(
   'Words to match in repository IDs; an ID must hold all of them. A whole ID works too.',
 );
-export const authorInput = optionalText(96).describe(
+export const authorInput = optionalText(MAX_CHARS.namespace).describe(
   'One user or organization: the namespace before the slash in an ID. Case must match.',
 );
-export const arxivIdInput = optionalText().describe(
+export const arxivIdInput = optionalText(MAX_CHARS.id).describe(
   'arXiv ID of a paper the repository is tagged with, such as 2401.12345. An arXiv: prefix, an arxiv.org address, and a version suffix are accepted.',
 );
-export const gatedInput = z
-  .boolean()
-  .optional()
-  .describe(
-    'true for repositories whose files need approval, granted automatically or by the authors; false for open ones. Omit for both.',
-  );
-export const licenseInput = optionalText().describe(
+export const gatedInput = optionalFlag(z.boolean().optional()).describe(
+  'true for repositories whose files need approval, granted automatically or by the authors; false for open ones. Omit for both.',
+);
+export const licenseInput = optionalText(MAX_CHARS.filterValue).describe(
   'One declared license, such as apache-2.0. Filters combine with AND, so compare licenses with one search each.',
 );
-export const languageInput = optionalText().describe(
+export const languageInput = optionalText(MAX_CHARS.filterValue).describe(
   'One language, as a code or an English name: ja or Japanese.',
 );
 /** Extra tags. Each search describes it with its own examples. */
-export const tagsInput = z.preprocess(toList, z.array(z.string()).max(10).optional());
+export const tagsInput = z.preprocess(
+  toList,
+  z.array(z.string().max(MAX_CHARS.tag)).max(10).optional(),
+);
 
 /** Output fields that name the repository a tool read. */
 export const repoOutput = {

@@ -62,9 +62,22 @@ These apply to every tool. Read them before the per-tool sections.
 
 ### Blank inputs and folding
 
-Form clients send unset optional fields as `''`. Every optional string, enum, and array input is wrapped in a `z.preprocess` that turns a blank into `undefined`, and no optional field uses `.min(1)`. Every text input except `revision`, `path`, and `repo_id` is one line, so a run of whitespace inside it, line breaks included, is read as one space. Optional numbers and booleans stay unwrapped, because the framework repairs `"25"` and `"true"` only on fields without a preprocess. Enum inputs fold case, spaces, hyphens, and underscores before the check (`Datasets` → `dataset`, `Trending` → `trending`), and the advertised schema keeps the canonical values.
+Form clients send unset optional fields as `''`. Every optional input is wrapped in a `z.preprocess` that turns a blank into `undefined`, and no optional text field uses `.min(1)`. Every text input except `revision`, `path`, and `repo_id` is one line, so a run of whitespace inside it, line breaks included, is read as one space. The framework repairs `"25"` and `"true"` only on fields without a preprocess, so the wrappers for numbers and booleans read those too: digits alone, and `true` or `false` in any case. Enum inputs fold case, spaces, hyphens, and underscores before the check (`Datasets` → `dataset`, `Trending` → `trending`), and the advertised schema keeps the canonical values.
 
 `tags` and `sections` accept a lone value in place of an array. The framework's own lone-value repair does not reach a preprocessed field, so the wrapper does it: a lone string or number becomes a one-element array, except a string that starts with `[`, which is left for the framework's JSON repair.
+
+Every other free-text input has a length limit in its schema, counted after the steps above. There is one per kind of value, in `MAX_CHARS` in `schema-helpers.ts`, well above the longest real value, so that no filter becomes an oversized Hub address:
+
+| Kind | Inputs | Limit | Longest real value |
+|:--|:--|--:|:--|
+| Words to look for | `query`, `name_contains` | 200 | |
+| Namespace | `author` | 96 | 96, the Hub's own limit |
+| Filter value | `task`, `library`, `language`, `license`, `modality`, `format` | 200 | 58, the name of a language |
+| ID or its address | `base_model`, `trained_on_dataset`, `uses_model`, `uses_dataset`, `arxiv_id` | 300 | 193, a repository ID with both parts at their longest |
+| Tag | each of `tags` | 300 | 116 in the published lists; 214 for `base_model:quantized:` and the longest ID |
+| Cursor | `cursor` | 6,000 | 5,511, around a Hub token of 4,096 characters |
+
+`repo_id`, `revision`, and `path` get theirs in the handler, so that a long one fails with a reason of its own. What runs on any input before its limit takes time linear in its length.
 
 ### Repository addressing
 
@@ -77,9 +90,9 @@ Four inputs identify what a call reads. Each is validated before any URL is buil
 | Input | Reads as |
 |:--|:--|
 | `example-org/example-model` | itself |
-| `example-model` (legacy ID with no namespace) | itself; the Hub redirects it to the current ID |
+| `example-model` (legacy ID with no namespace, models and datasets only) | itself; the Hub redirects it to the current ID |
 | `datasets/example-org/example-data`, `spaces/…`, `models/…` | `example-org/example-data`, when the prefix agrees with `repo_type` |
-| `https://huggingface.co/datasets/example-org/example-data`, `https://hf.co/…`, either without `https://`, `hf://datasets/…` | the same |
+| `https://huggingface.co/datasets/example-org/example-data`, `https://hf.co/…`, `https://www.huggingface.co/…`, any of them without `https://`, `hf://datasets/…` | the same |
 | A prefix or URL whose type contradicts `repo_type` | `invalid_repo_id`, naming both types |
 | A URL that continues past the repository (`/tree/v1`, `/blob/main/x`) | `invalid_repo_id`, naming the ID found and telling the caller to pass `revision` or `path` separately |
 | Any other host or scheme | `invalid_repo_id` |
@@ -87,6 +100,17 @@ Four inputs identify what a call reads. Each is validated before any URL is buil
 A huggingface.co, hf.co, or `hf://` address without a type prefix names a model. A bare ID without one takes `repo_type`.
 
 After that step the ID must be `name` or `namespace/name`. Each part must match `/^\w(?:[\w.-]{0,94}\w)?$/` (ASCII), and the ID must not contain `--` or `..` or end in `.git`. These are the rules the Hub's own Python client enforces, and all 3,000 IDs in the probed pages pass them.
+
+An ID can pass those rules and still name no repository, because the Hub has addresses of its own in the same places. These fail as `invalid_repo_id` too, with a message that says so:
+
+| ID | Where its requests would go |
+|:--|:--|
+| `api`, alone or as the namespace | A model's file address starts with its ID, so `/api/models/raw/…` is an API request. It spends the API quota and is paced as a file |
+| `models`, `datasets`, or `spaces`, alone or as the namespace, after any type prefix is removed | `/datasets/squad/raw/…` is a file of the dataset `squad`, also when `repo_type` is `model` |
+| A Space ID without a namespace | No Space has one. `/api/spaces/{word}` is a 404 for any word except four routes: `featured`, `hardware`, `templates`, and `semantic-search`, which has its own quota of 50 requests |
+| `zero-gpu/quota` as a Space | The other fixed route under `/api/spaces/` |
+
+The comparison is exact, because the Hub's routes are lowercase and it looks up `API/models` as a name. Other page names, such as `docs`, are left to the Hub: they hold no repository either, but a request there spends the quota that its pacer counts.
 
 **`revision`**: optional string, trimmed, default `main`. A branch, a tag, a full or short commit hash, or a ref such as `refs/pr/1` or `refs/convert/parquet`. It is checked against git's ref-name rules and rejected as `invalid_revision` when it:
 
@@ -165,7 +189,7 @@ The Hub answers an unknown tag, author, or task with 200 and an empty list, and 
 | 4 | Languages only: a label shared by several codes resolves to its two-letter code, and `notice` says so. Each list has 157 shared labels, and every one has exactly one two-letter code | `English` → `en` (`eng` is also listed) |
 | 5 | Anything else is sent exactly as written and marked unlisted | `Model Optimizer` |
 
-An unlisted value that returns rows needs no comment. When the first page is empty, `notice` names each unlisted value, offers up to three listed values that hold all of its words in the value or its label, and routes to `hfhub_lookup_vocabulary`. If a vocabulary cannot be loaded, the value is sent as written and the zero-hit notice says it was not checked. A search never fails because a vocabulary did.
+An unlisted value that returns rows needs no comment. When the first page is empty, `notice` names each unlisted value, offers up to three listed values that hold its words in the same order in the value or its label (`speech to text` must not suggest `text-to-speech`), and routes to `hfhub_lookup_vocabulary`. If a vocabulary cannot be loaded, the value is sent as written and the zero-hit notice says it was not checked. A search never fails because a vocabulary did.
 
 `appliedFilters` echoes what was sent, so every normalization is visible.
 
@@ -181,7 +205,7 @@ The Hub leaves out a field it has no value for. In every row and record, a list 
 | Dataset descriptions | Whitespace runs collapsed to one space, ends trimmed. The Hub flattens card Markdown into runs of tabs and newlines and cuts it itself | The same string through `escapeMarkdownInline()` |
 | Card sections, file text | Verbatim, with CRLF and CR read as LF | `markdown().codeBlock()`, whose fence outgrows any run of backticks inside. The line break before the closing fence is not part of the text |
 | URLs | As built or declared | `markdownLink()`; a relative `license_link` renders as text |
-| Cursors, revisions, commit hashes, `size_category`, and the values and tags `hfhub_lookup_vocabulary` lists | As issued | `markdown().inlineCode()`, so a value such as `1K<n<10K` is copied into the next call without a backslash |
+| Cursors, revisions, commit hashes, `size_category`, and the values and tags `hfhub_lookup_vocabulary` lists | As issued | `markdown().inlineCode()`, so a value such as `1K<n<10K` is copied into the next call without a backslash. A value with a line break goes through `escapeMarkdownInline()` instead: a code span turns a line break into a space, and a blank line ends it |
 
 `structuredContent` and `content[]` carry the same data. The whitespace changes above happen in the service, before either surface is built. Each tool's `content[]` opens with a line holding the result's own fields (`repo_type`, `repo_id`, `requested_id`, `revision`, and the like), or on a search, which has none, the number of rows on the page. A list closes with `Next page: same arguments, with cursor` and `next_cursor` in a code span. Caller text placed in a `notice` is escaped with `escapeMarkdownInline()`. No tool obeys, summarizes, or rewrites card or file text.
 
@@ -210,6 +234,7 @@ Notice fragments, joined with spaces in this order:
 | …with `base_model` | `base_model must be the current ID of the parent; hfhub_get_repo gives it for a former one.` |
 | …with `trained_on_dataset` | `Authors type dataset IDs by hand, so try the name without its namespace.` |
 | …with `uses_model` or `uses_dataset` | `A Space can link a repository by a former ID, so try that spelling too.` |
+| …with `tags` | `tags must match exactly, including case.` |
 | …with two or more filters | `Filters combine with AND; drop one and search again.` |
 | A page after the first is empty | `This page is empty: the previous page was the last.` |
 
@@ -359,7 +384,7 @@ Always sent: `limit`, `sort`, and `expand[]` for `private`, `pipeline_tag`, `lib
 
 ### `hfhub_get_repo`
 
-**Description:** Read one public model, dataset, or Space on the Hugging Face Hub: declared license and its link, gating, current commit, size, downloads, likes, papers, languages, and every tag. Models add task, library, parameter counts, base models, training datasets, and counts of derived models. Datasets add tasks, row-count bucket, modalities, and formats. Spaces add SDK and version, entry file, hardware, running state, app URL, and linked models and datasets. Set security_scan to true to include files the Hub's malware and pickle scanners flagged. An old or re-cased ID resolves to the current one. Read the README with hfhub_read_card, a license or configuration file with hfhub_read_file, and list files with hfhub_list_files.
+**Description:** Read one public model, dataset, or Space on the Hugging Face Hub: declared license and its link, current commit, size, likes, papers, and every tag. Models and datasets add gating, downloads, and languages. Models also add task, library, parameter counts, base models, training datasets, and counts of derived models. Datasets also add tasks, row-count bucket, modalities, and formats. Spaces add SDK and version, entry file, hardware, running state, app URL, and linked models and datasets. Set security_scan to true to include files the Hub's malware and pickle scanners flagged. An old or re-cased ID resolves to the current one. Read the README with hfhub_read_card, a license or configuration file with hfhub_read_file, and list files with hfhub_list_files.
 
 **Upstream:** `GET /api/{models|datasets|spaces}/{id}` with `expand[]`, one request. `security_scan: true` adds `GET …/{id}/scan` in parallel, which takes about a second.
 
@@ -437,7 +462,7 @@ On a gated repository `/raw/` answers 401 `GatedRepo` for every file, the README
 | `repo_type`, `repo_id`, `revision` | | |
 | `sections` | integer[] ≤100, optional | Section numbers from the outline. They come back in document order, duplicates removed |
 
-**Sectioning** (`card.ts`, a pure function). Section 0 is the YAML block between the opening `---` lines, both lines included, when there is one. Text sections count from 1 whether or not there is a block, so 0 always means metadata. The body splits at ATX headings of any level outside fenced code blocks, since `# comment` lines inside code are common in cards. Text before the first heading is its own section, unless it is blank, in which case it opens the section that follows. A section runs to the next heading of any level, so joining every section in order gives back the card.
+**Sectioning** (`card.ts`, a pure function). Section 0 is the YAML block between the opening `---` lines, both lines included, when there is one. Text sections count from 1 whether or not there is a block, so 0 always means metadata. The body splits at ATX headings of any level outside fenced code blocks, since `# comment` lines inside code are common in cards. Text before the first heading is its own section, unless it is blank, in which case it opens the section that follows. A section runs to the next heading of any level, so joining every section in order gives back the card. Only LF ends a line: U+2028 and U+2029 are ordinary characters, in the opening line of a fence too. The card is split again on each call and authors control its text, so splitting takes time linear in its length.
 
 **Output:**
 
@@ -651,7 +676,7 @@ If `treesize` fails, the listing is still returned, `folder_bytes` is absent, an
 
 ### Status classification
 
-One function, `classifyFailure(req, error)` in `http.ts`, maps every HTTP failure, inside the pacer's task so that a `RateLimited` it returns closes the pacer's gate. It reads the status, `x-error-code`, and `x-error-message`. Messages use this server's words, since the Hub's 401 text would read as an authentication failure. A 401 or 403 on a request that carried the token never reaches this table; see [`HF_TOKEN`](#hf_token).
+One function, `classifyFailure(req, error)` in `http.ts`, maps every HTTP failure, inside the pacer's task so that a 429 can close the pacer's gate (see [Pacing](#pacing)). It reads the status, `x-error-code`, and `x-error-message`. Messages use this server's words, since the Hub's 401 text would read as an authentication failure. A 401 or 403 on a request that carried the token never reaches this table; see [`HF_TOKEN`](#hf_token).
 
 | Status | `x-error-code` | Other signal | Result |
 |:--|:--|:--|:--|
@@ -664,7 +689,7 @@ One function, `classifyFailure(req, error)` in `http.ts`, maps every HTTP failur
 | 400, or 404 `EntryNotFound` | | The request carried a cursor | `invalid_cursor` |
 | 404 | `EntryNotFound` | | `path_not_found` on a tree or file request, `card_found: false` on a card request |
 | 400 | any | | `InternalError`: the server built a request the Hub refuses |
-| 429 | any | | `rate_limited`, with `retryAfter` from `t` in the `RateLimit` header, else `Retry-After`, else the time left on the pacer's own cooldown |
+| 429 | any | | `rate_limited`, with `retryAfter` from `t` in the `RateLimit` header, else `Retry-After`, else the time left on the pacer's own cooldown, and at least 1 |
 | 408, 504 | any | | `Timeout` |
 | Other 5xx | any | | `ServiceUnavailable` |
 | Anything else | any | | The code `fetchWithTimeout` mapped from the status, with `retryable: false` |
@@ -675,9 +700,16 @@ The service throws each reason without a `recovery`; the framework fills it from
 
 A Hugging Face token authenticates as its owner, and most tokens can read the owner's private repositories. A shared server must not pass that access on, and dropping private rows from a response is not enough to stop it. A search cursor encodes the last row's internal ID and sort value, a short or empty page shows that something was withheld, and fields that list linked repositories could name ones only the owner sees. So the server uses a token only when the token has no such access, and three rules hold together:
 
-1. **Only a token without repository access is used.** Before the first request that would carry it, `hub-token.ts` calls `GET /api/whoami-v2` with the token and accepts it only when `auth.accessToken.role` is `fineGrained` and `auth.accessToken.fineGrained` has an empty `scoped` array, no `canReadGatedRepos: true`, and no entry in `global`, which is a fine-grained token created with no permissions. Any other answer, an unexpected shape included, leaves the token unused, and the process log gets one warning that names `HF_TOKEN` and says what kind to create. A token with characters outside `/^[\x21-\x7E]+$/` is refused the same way without being sent, because a runtime can quote an invalid header value in the error it throws. Every answer holds for one hour, then the check runs again, so a permission added later is noticed. A check that fails on a timeout, a network error, a body that is not JSON, a redirect off the Hub, a 429, or a 5xx also leaves the token unused and is tried again after 10 minutes. Concurrent callers share one check, which runs outside the pacers so that a 429 on the owner's quota does not hold keyless requests.
+1. **Only a token without repository access is used.** Before the first request that would carry it, `hub-token.ts` calls `GET /api/whoami-v2` with the token and accepts it only when `auth.accessToken.role` is `fineGrained` and `auth.accessToken.fineGrained` has an empty `scoped` array, no `canReadGatedRepos: true`, and no entry in `global`, which is a fine-grained token created with no permissions. Any other answer, an unexpected shape included, leaves the token unused, and the process log gets one warning that names `HF_TOKEN` and says what kind to create. A token with characters outside `/^[\x21-\x7E]+$/` is refused the same way without being sent, because a runtime can quote an invalid header value in the error it throws. A check that fails on a timeout, a network error, a body that is not JSON, a redirect off the Hub, a 429, or a 5xx also leaves the token unused, without that warning. Every check holds for 10 minutes, whatever came of it, and then runs again. A permission added right after one goes unnoticed for those 10 minutes, during which the ID of a private repository that a public one links to can reach callers and enter the cache. Concurrent callers share one check, which runs outside the pacers so that a 429 on the owner's quota does not hold keyless requests.
 2. **It is sent only where the response states `private`:** search and record requests. A request can carry it only if its reader supplies `repositories`, the function that lists the repositories in the answer, so the check in rule 3 cannot be left out. Card, file, file tree, folder size, ref, security scan, and vocabulary requests never carry it, so the Hub itself refuses private repositories there.
-3. **Any sign of private access ends its use.** When a request that carried the token gets a 401 or 403, or returns a repository whose `private` is not exactly `false` (a missing flag counts), the response is discarded before caching, the token is set aside until the next check, and the same request is sent again without it. The caller gets the keyless answer, with the same rows, cursor, and errors.
+3. **Any sign of private access ends its use.** When a request that carried the token returns a repository whose `private` is not exactly `false` (a missing flag counts), or gets a 401 or 403, the response is discarded before caching and the same request is sent again without the token. The caller gets the keyless answer, with the same rows, cursor, and errors. What happens to the token depends on what the answer says about it:
+
+   | Answer to the request with the token | The token |
+   |:--|:--|
+   | A repository not marked public | Set aside at once until the next check |
+   | 401 or 403 on a search | The same. A search names no repository, so the refusal is about the token |
+   | 401 or 403 on a record, and the keyless repeat succeeds | Set aside then: the Hub refuses with the token what it gives without one |
+   | 401 or 403 on a record, and the keyless repeat fails | Stays in use. The Hub refuses a missing or disabled repository to anyone, and a call that names one must not cost every other caller the owner's quota |
 
 - The token goes only to `https://huggingface.co`, because no other origin is ever requested.
 - It never appears in an error, a log line, or a result. Both the warning and the set-aside are written to the process log through the global `logger`, without repository IDs, because `ctx.log` reaches the client.
@@ -698,6 +730,7 @@ The whole process shares one `createPacer` per quota:
 - The short window keeps one busy caller from spending the whole quota in seconds.
 - Each `run()` passes `maxWaitMs: 10_000`. A call that would wait longer is shed with `reason: 'pacer_shed'`, which `withRetry` does not retry; `http.ts` turns it into `rate_limited`, keeping `retryAfter`, outside `withRetry`.
 - Each pacer has `cooldown: { baseMs: 2_000, maxMs: 300_000 }`. A 429 carries `retryAfter` from the header's `t`, so it holds every queued call until the Hub's window resets. That covers an IP address shared with other software.
+- A 429 closes a pacer only when the `RateLimit` header names the quota the pacer counts (`api` for both API pacers, `resolvers` for files) or names none. The Hub counts some addresses on quotas of their own, and one of those running out says nothing about this one. The caller gets `rate_limited` with its wait either way.
 - `dispose()` clears the pacers in `createApp({ teardown })`.
 
 ### Timeouts and retries
@@ -709,6 +742,8 @@ The whole process shares one `createPacer` per quota:
 ### Caching
 
 In-process, shared by all callers, since everything cached is public. 64 MiB in total; entries over 4 MiB are not kept.
+
+An entry counts as what its value takes in memory, not as the bytes of the response: 2 bytes for each UTF-16 unit of text and 8 for each field or element. An engine stores a string at 2 bytes a unit once one character is outside Latin-1, so counting every text that way keeps the total a real limit. A text of more than about 2 million characters is therefore not kept, and reading it in parts sends a request for each part.
 
 | Key | TTL |
 |:--|:--|
@@ -731,7 +766,7 @@ In-process, shared by all callers, since everything cached is public. 64 MiB in 
 | `hfhub_list_refs` | 1 |
 | `hfhub_lookup_vocabulary` | 0 or 1 |
 
-A renamed ID adds one redirect to each request. With `HF_TOKEN` set, the token check adds one request an hour.
+A renamed ID adds one redirect to each request. With `HF_TOKEN` set, the token check adds one request every 10 minutes at most.
 
 ## Config
 
@@ -786,35 +821,11 @@ One, `skills/huggingface-hub-guide/SKILL.md`, served with `createApp({ skills: '
 - Gated repositories: what can be read without approval, and what cannot.
 - What an empty search proves, and what it does not.
 
-## Implementation Order
+## Test Coverage
 
-Two waves. Their files do not overlap, and wave 2 starts when wave 1 is type-clean. Wave 1 leaves the scaffold's entry point and echo definitions in place. It finishes every service method and helper, so wave 2 edits none of wave 1's files. Tests are described under [Test coverage](#test-coverage) and are not part of either wave.
+Unit suites mirror `src/` under `tests/`. Beside them are a definitions smoke suite, a contract suite over a running server, and a fuzz suite over all nine tools.
 
-### Wave 1: config, service, shared helpers, first three tools
-
-| Step | Files |
-|:--|:--|
-| 1. Config | `src/config/server-config.ts` |
-| 2. Pure modules | `src/services/huggingface-hub/types.ts`, `schemas.ts`, `identifiers.ts`, `card.ts`, `text-file.ts`, `normalize.ts` |
-| 3. Service | `src/services/huggingface-hub/cache.ts`, `hub-token.ts`, `http.ts`, `vocabulary.ts`, `hub-service.ts`, with every method listed under Services |
-| 4. Tool helpers | `src/mcp-server/tools/count-limit.ts`, `cursor.ts`, `schema-helpers.ts` (blank handling, enum folding, the `repo_type`, `repo_id`, and `revision` inputs), `render.ts`, `notices.ts` |
-| 5. Tools | `src/mcp-server/tools/definitions/lookup-vocabulary.tool.ts`, then `search-models.tool.ts`, then `get-repo.tool.ts` |
-
-### Wave 2: remaining tools and registration
-
-| Step | Files |
-|:--|:--|
-| 1. Tools | `src/mcp-server/tools/definitions/search-datasets.tool.ts`, `search-spaces.tool.ts`, `read-card.tool.ts`, `read-file.tool.ts`, `list-files.tool.ts`, `list-refs.tool.ts` |
-| 2. Published skill | `skills/huggingface-hub-guide/SKILL.md` |
-| 3. Registration | `src/index.ts`: identity, instructions, `skills`, `setup()`, `teardown()`, and all nine tools |
-| 4. Scaffold removal | The `echo*` definitions under `src/mcp-server/tools/definitions/`, `resources/definitions/`, and `prompts/definitions/`, with the five `echo*` test files and `tests/smoke/definitions.smoke.test.ts`, which import them |
-| 5. Env vars | The five files that declare them under [Config](#config) |
-
-### Test coverage
-
-Unit suites mirror `src/` under `tests/`. The server also needs a definitions smoke suite, a contract suite over a running server, and a fuzz suite over all nine tools.
-
-| Layer | What must be covered |
+| Layer | What is covered |
 |:--|:--|
 | Identifiers | Every row of the `repo_id` table; `..`, `.`, `%2e%2e`, encoded slashes, and lone surrogates in IDs, revisions, and paths; `buildHubUrl` refusing a path that changes under `new URL()` |
 | HTTP | Every row of the status table; a 307 that keeps its query and yields the current ID; a final address off the Hub failing without its body being read; `retryAfter` taken from the `RateLimit` header; a pacer shed reported as `rate_limited` and not retried; retry and deadline limits |

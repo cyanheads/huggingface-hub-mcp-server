@@ -90,10 +90,13 @@ const withoutPrefix = (text: string, prefix: string): string =>
   text.toLowerCase().startsWith(prefix) ? text.slice(prefix.length) : text;
 
 function toList(tags: readonly HubTag[], prefix: string): LoadedList {
-  const entries = tags.map(
-    ({ id, label, subType }): VocabularyEntry =>
-      dropUndefined({ value: withoutPrefix(id, prefix), label, tag: id, group: subType }),
-  );
+  const entries = tags
+    .map(
+      ({ id, label, subType }): VocabularyEntry =>
+        dropUndefined({ value: withoutPrefix(id, prefix), label, tag: id, group: subType }),
+    )
+    // The Hub lists a mistyped `license: apache-2.0`. Inputs are trimmed, so no filter could send it.
+    .filter(({ value }) => value === value.trim());
   return {
     entries,
     fetchedAt: Date.now(),
@@ -132,15 +135,24 @@ const findMatch = (list: LoadedList, kind: VocabularyKind, value: string): Match
   firstOf(list.byFoldedValue.get(fold(value))) ??
   labelled(list.byFoldedLabel.get(fold(value)), kind);
 
-/** Listed values that hold every word of `value`, in themselves or in their label. */
+/** Whether `text` holds each word after the one before it. */
+function holdsInOrder(text: string, words: readonly string[]): boolean {
+  let from = 0;
+  return words.every((word) => {
+    const at = text.indexOf(word, from);
+    from = at + word.length;
+    return at >= 0;
+  });
+}
+
+/** Listed values that hold the words of `value` in the same order, in themselves or in their label: `speech to text` is not `text-to-speech`. */
 function suggest(list: LoadedList, value: string): string[] {
   const words = fold(value).split('-').filter(Boolean);
   if (words.length === 0) return [];
   return list.entries
-    .filter((entry) => {
-      const text = `${fold(entry.value)} ${fold(entry.label)}`;
-      return words.every((word) => text.includes(word));
-    })
+    .filter(({ label, value: listed }) =>
+      [listed, label].some((text) => holdsInOrder(fold(text), words)),
+    )
     .slice(0, MAX_SUGGESTIONS)
     .map((entry) => entry.value);
 }
@@ -251,7 +263,7 @@ export class VocabularyStore {
     const clock = new AbortController();
     const timer = setTimeout(() => clock.abort(), LOAD_TIMEOUT_MS);
     try {
-      const { value: tags } = await this.#http.request(
+      const tags = await this.#http.request(
         {
           operation,
           quota: 'api',

@@ -15,8 +15,8 @@ const MAX_PATH_CHARS = 1_024;
 const MAX_QUOTED_CHARS = 120;
 
 const REPO_ID_PART = /^\w(?:[\w.-]{0,94}\w)?$/;
-/** The scheme may be missing, as in an address copied from a browser: neither host is a namespace on the Hub. */
-const HUB_URL = /^(?:https:\/\/)?(?:huggingface\.co|hf\.co)(?:\/|$)/i;
+/** The scheme may be missing, as in an address copied from a browser: no host here is a namespace on the Hub. */
+const HUB_URL = /^(?:https:\/\/)?(?:(?:www\.)?huggingface\.co|hf\.co)(?:\/|$)/i;
 const HF_URI = /^hf:\/\//i;
 const ANY_SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i;
 
@@ -25,6 +25,11 @@ const TYPE_BY_PREFIX: ReadonlyMap<string, RepoType> = new Map([
   ['datasets', 'dataset'],
   ['spaces', 'space'],
 ]);
+
+/** First parts no account can have, because the Hub's own addresses start with them. A model's file address starts with its ID, so `api/x` would be read from the API and `datasets/x` from a dataset. */
+const HUB_ROUTES: ReadonlySet<string> = new Set(['api', ...TYPE_BY_PREFIX.keys()]);
+/** The one fixed route under `/api/spaces/` that has the form of a Space ID. The others are single words. */
+const SPACE_QUOTA_ROUTE = 'zero-gpu/quota';
 
 /** First path segments of the pages a repository serves, which end a one-part ID in a URL. */
 const REPO_PAGES: ReadonlySet<string> = new Set([
@@ -56,7 +61,7 @@ function isRepoId(id: string): boolean {
 }
 
 /**
- * Reads a repository ID written as `name`, `namespace/name`, either form under a `models/`, `datasets/`, or `spaces/` prefix, or a huggingface.co or hf.co address with or without `https://`, or an `hf://` one.
+ * Reads a repository ID written as `name` (models and datasets only), `namespace/name`, either form under a `models/`, `datasets/`, or `spaces/` prefix, or a huggingface.co or hf.co address with or without `https://`, or an `hf://` one.
  */
 export function parseRepoId(repoType: RepoType, input: string): Parsed {
   const text = input.trim();
@@ -88,8 +93,18 @@ export function parseRepoId(repoType: RepoType, input: string): Parsed {
   if (!isRepoId(id)) {
     return refuse(`${quote(text)} is not a Hub repository ID in the form namespace/name.`);
   }
+  const first = parts[0] ?? '';
+  const isSpaceRoute = (statedType ?? repoType) === 'space' && id === SPACE_QUOTA_ROUTE;
+  if (HUB_ROUTES.has(first) || isSpaceRoute) {
+    const route = isSpaceRoute ? id : first;
+    return refuse(`${quote(text)} names no repository: ${route} is an address of the Hub itself.`);
+  }
   if (statedType && statedType !== repoType) {
     return refuse(`${quote(text)} names a ${statedType}, not a ${repoType}.`);
+  }
+  // Models and datasets have legacy one-part IDs. Under `/api/spaces/` one word is never a Space, and some are routes with a quota of their own.
+  if (repoType === 'space' && !id.includes('/')) {
+    return refuse(`${quote(text)} names no repository: a Space ID is always namespace/name.`);
   }
   if (parts.length > idLength) {
     return refuse(

@@ -18,8 +18,10 @@ export interface CardSection {
 }
 
 const ATX_OPENING = /^ {0,3}(#{1,6})(?=[ \t]|$)/;
-/** At any indentation: in a list item a fence is indented with the item, and its two ends often differ. */
-const FENCE = /^[ \t]*(`{3,}|~{3,})(.*)$/;
+/**
+ * What opens or closes a fence, without the info string after it. At any indentation: in a list item a fence is indented with the item, and its two ends often differ. The info string stays out because `.` stops at U+2028, which does not end a line here, and a pattern that then fails backtracks polynomially.
+ */
+const FENCE = /^[ \t]*(`{3,}|~{3,})/;
 
 /**
  * Reads an ATX heading. The title is cut in steps because one pattern for the whole line backtracks polynomially on a long run of spaces, and authors control this text.
@@ -56,10 +58,12 @@ export function splitCard(card: string): CardSection[] {
 
   const sections: Omit<CardSection, 'chars' | 'index'>[] = [];
   let fence: string | undefined;
+  /** Blank lines that no section has taken yet. */
   let leading = '';
   for (const line of lines.slice(metadataLines)) {
     const content = line.replace(/\n$/, '');
-    const [, marker, info = ''] = FENCE.exec(content) ?? [];
+    const [opening = '', marker] = FENCE.exec(content) ?? [];
+    const info = content.slice(opening.length);
     if (fence !== undefined) {
       const closes = marker?.startsWith(fence) && info.trim() === '';
       if (closes) fence = undefined;
@@ -80,7 +84,7 @@ export function splitCard(card: string): CardSection[] {
     }
     const current = sections.at(-1);
     if (current) current.text += line;
-    else if (leading.trim() === '' && line.trim() === '') leading += line;
+    else if (line.trim() === '') leading += line;
     else {
       sections.push({ kind: 'text', text: leading + line });
       leading = '';

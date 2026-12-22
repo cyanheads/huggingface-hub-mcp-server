@@ -1095,7 +1095,7 @@ describe('vocabularies', () => {
   it('reads a list once for lookups and filters, and keeps it for a day', async () => {
     hub.on(path, licenses());
     const { entries } = await service.getVocabulary('model', 'license', ctx);
-    expect(entries).toHaveLength(6);
+    expect(entries).toHaveLength(5);
     vi.advanceTimersByTime(24 * 60 * MINUTE_MS - 1);
     expect(await service.resolveFilterValue('model', 'license', 'Apache 2.0', ctx)).toMatchObject({
       status: 'listed',
@@ -1114,6 +1114,44 @@ describe('vocabularies', () => {
     const { rows } = await service.searchModels({ license: value, limit: 6, sort: 'likes' }, ctx);
     expect(rows).toHaveLength(6);
     expect(paramsOf(2)).toContain('filter=license:mit');
+  });
+});
+
+describe('what the cache counts', () => {
+  const read = (path: string) =>
+    service.readTextFile(MODEL, { path, revision: 'main' }, ctx).then(({ content }) => content);
+  const addressOf = (path: string) => `/example-org/example-model/raw/main/${path}`;
+
+  it('is two bytes for each character of a text, not the bytes the Hub sent', async () => {
+    // 3.8 MB each in memory: 17 of them fit in 64 MiB and 18 do not, while the 18 responses come to 34 MB.
+    const paths = Array.from({ length: 18 }, (_, index) => `part-${index}.txt`);
+    for (const path of paths) {
+      hub.on(addressOf(path), file('a'.repeat(1_900_000)));
+      await read(path);
+    }
+    for (const path of paths.slice(1)) await read(path);
+    expect(hub.requests).toHaveLength(18);
+
+    hub.on(addressOf('part-0.txt'), file('read again'));
+    expect(await read('part-0.txt')).toEqual({ kind: 'text', text: 'read again' });
+  });
+
+  it('is over the limit for one entry past about two million characters', async () => {
+    hub.on(addressOf('long.txt'), file('a'.repeat(2_000_000)));
+    await read('long.txt');
+    await read('long.txt');
+    expect(hub.requests).toHaveLength(1);
+
+    hub.on(addressOf('longer.txt'), file('a'.repeat(2_100_000)), file('read again'));
+    await read('longer.txt');
+    expect(await read('longer.txt')).toEqual({ kind: 'text', text: 'read again' });
+  });
+
+  it('is what a response came to, so a large binary file is asked for once', async () => {
+    hub.on(addressOf('model.bin'), file(new Uint8Array(5 * 1024 * 1024)));
+    expect(await read('model.bin')).toEqual({ kind: 'binary' });
+    expect(await read('model.bin')).toEqual({ kind: 'binary' });
+    expect(hub.requests).toHaveLength(1);
   });
 });
 

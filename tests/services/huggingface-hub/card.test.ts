@@ -102,6 +102,14 @@ describe('text before the first heading', () => {
       '# Usage\n',
     ]);
   });
+
+  it.each([
+    ['a paragraph', 'Intro\n'],
+    ['a heading', '# Usage\n'],
+  ])('keeps very many blank lines above %s', (_case, line) => {
+    const card = '\n'.repeat(100_000) + line;
+    expect(splitCard(card).map(({ index, text }) => [index, text])).toEqual([[1, card]]);
+  });
 });
 
 describe('a card without headings', () => {
@@ -200,6 +208,10 @@ describe('fenced code', () => {
     ['the other fence character inside', ['```', '~~~', HIDDEN, '```']],
     ['a fence with an info string inside', ['```', '```python', HIDDEN, '```']],
     ['blank lines inside', ['```', '', HIDDEN, '', '```']],
+    // Neither separator ends a line in Markdown, though a pattern's dot stops at both.
+    ['a line separator in the info string', ['```js\u2028x', HIDDEN, '```']],
+    ['a paragraph separator in the info string', ['~~~js\u2029x', HIDDEN, '~~~']],
+    ['a line separator after the closing fence', ['```', HIDDEN, '```\u2028']],
   ])('hides # lines: %s', (_case, fence) => {
     expect(outline(['# Before', ...fence, '# After', ''].join('\n'))).toEqual([
       '1 Before',
@@ -214,6 +226,12 @@ describe('fenced code', () => {
   it('is not opened by a line of inline code', () => {
     expect(outline('```inline``` code\n# Heading\n')).toEqual(['1 Heading']);
     expect(outline('``\n# Heading\n')).toEqual(['1 Heading']);
+    expect(outline('```inline\u2028``` code\n# Heading\n')).toEqual(['1 Heading']);
+  });
+
+  it('is not opened by a very long run of backticks with another later on its line', () => {
+    const line = `${'`'.repeat(40_000)}${'a'.repeat(40_000)}\`\u2028`;
+    expect(outline(`${line}\n# Heading\n`)).toEqual(['1 Heading']);
   });
 
   it('can come before the first heading', () => {
@@ -291,9 +309,9 @@ describe('generated cards', () => {
         expect(joined(sections)).toBe(card);
         const first = sections[0]?.kind === 'metadata' ? 0 : 1;
         expect(sections.map(({ index }) => index)).toEqual(sections.map((_, i) => first + i));
-        for (const { chars, kind, text } of sections) {
+        for (const { chars, index, kind, text } of sections) {
           expect(chars).toBe(text.length);
-          expect(kind).toBe(text === sections[0]?.text && first === 0 ? 'metadata' : 'text');
+          expect(kind).toBe(index === 0 ? 'metadata' : 'text');
         }
       }),
       { numRuns: 1_000 },
@@ -305,7 +323,7 @@ describe('generated cards', () => {
     .record({
       marker: fc.constantFrom('`', '~'),
       length: fc.integer({ min: 3, max: 5 }),
-      info: fc.constantFrom('', 'python', 'json title=x'),
+      info: fc.constantFrom('', 'python', 'json title=x', 'js\u2028x'),
       body: fc.array(fc.constantFrom('# comment', '## deeper', '', 'code', '---', 'OTHER')),
     })
     .map(({ body, info, length, marker }) => {

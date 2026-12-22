@@ -25,7 +25,6 @@ import {
   withExtra,
   withRetry,
 } from '@cyanheads/mcp-ts-core/utils';
-import type { Loaded } from './cache.js';
 import { HubToken } from './hub-token.js';
 import type { RepoRef } from './types.js';
 
@@ -43,6 +42,8 @@ const REDIRECT_STATUSES: readonly number[] = [301, 302, 303, 307, 308];
 export type Quota = 'api' | 'files';
 
 const ACCEPT: Readonly<Record<Quota, string>> = { api: 'application/json', files: 'text/plain' };
+/** What the Hub's `RateLimit` header calls each quota. */
+const QUOTA_NAMES: Readonly<Record<Quota, string>> = { api: 'api', files: 'resolvers' };
 
 /** Whom a request is for: its log bindings, and the signal that withdraws it. A handler's `ctx` is one. */
 export type HubScope = RequestContext & { readonly signal: AbortSignal };
@@ -67,6 +68,11 @@ export interface HubAnswer {
   url: URL;
 }
 
+/** What the `HF_TOKEN` rules read from each repository a result names. */
+export interface MaybePrivate {
+  private?: boolean | undefined;
+}
+
 /** Turns an answer into a result. */
 export interface AnswerReader<T> {
   /** A `ServiceUnavailable` this throws is retried, unless it carries `retryable: false`. */
@@ -74,7 +80,7 @@ export interface AnswerReader<T> {
   /**
    * Lists every repository a result names. Only a request read with this may carry `HF_TOKEN`, because a result that names a private repository has to be thrown away.
    */
-  repositories?: (result: T) => readonly { private?: boolean | undefined }[];
+  repositories?: (result: T) => readonly MaybePrivate[];
 }
 
 /** The parts of the fetch helper's error for a non-2xx answer that its classification reads. */
@@ -123,7 +129,7 @@ function secondsToReset(
 /**
  * Turns a failed fetch into this server's own error, keeping the original as `cause` only: its message and headers are the Hub's, and the Hub's 401 text would read as an authentication failure. An abort and an error raised here pass through unchanged.
  */
-export function classifyFailure(req: HubRequest, error: unknown): unknown {
+function classifyFailure(req: HubRequest, error: unknown): unknown {
   if (!(error instanceof McpError)) return error;
   const { operation, target } = req;
   const because = { cause: error };
@@ -234,9 +240,21 @@ export function classifyFailure(req: HubRequest, error: unknown): unknown {
   );
 }
 
-/** Whether the Hub refused the credentials a request carried. */
+/** Whether the Hub refused a request, for its credentials or whoever sends it. */
 const isRefusal = (error: unknown): boolean =>
   error instanceof McpError && (error.data?.status === 401 || error.data?.status === 403);
+
+/** Takes a 429 on another quota past a pacer, which closes its gate on any `RateLimited` it sees. */
+class OtherQuotaError extends Error {}
+
+/** Whether a failed fetch is a 429 whose `RateLimit` header names a quota, and not the one that paces `req`. */
+function isOnOtherQuota(req: HubRequest, error: unknown): boolean {
+  if (!(error instanceof McpError)) return false;
+  const { data } = HttpFailureSchema.safeParse(error.data);
+  if (data?.status !== 429) return false;
+  const named = [...(data.headers.ratelimit ?? '').matchAll(/"([^"]+)"/g)].map(([, name]) => name);
+  return named.length > 0 && !named.includes(QUOTA_NAMES[req.quota]);
+}
 
 /**
  * Where a redirect leads, or undefined when `error` is another failure. Only the Hub is ever asked: another site's answer would say nothing about a repository.
@@ -328,29 +346,33 @@ export class HubHttp {
    *
    * @throws {McpError} An error whose `data.reason` a tool declares, or a baseline `Timeout`, `ServiceUnavailable`, or `InternalError`. When `scope.signal` aborts, whatever the abort raised.
    */
-  async request<T>(req: HubRequest, reader: AnswerReader<T>, scope: HubScope): Promise<Loaded<T>> {
+  async request<T>(req: HubRequest, reader: AnswerReader<T>, scope: HubScope): Promise<T> {
     let pacer = this.#keylessPacers[req.quota];
+    /** Whether the Hub refused this record with the token. A retry then repeats the keyless request alone. */
+    let recordRefused = false;
     try {
       return await withRetry(
         async ({ signal }) => {
           const attempt = { ...withExtra(scope, { hubRequest: req.operation }), signal };
           const { read, repositories } = reader;
-          const token = repositories && (await this.#token.get(signal));
+          const token = repositories && !recordRefused ? await this.#token.get(signal) : undefined;
           if (repositories && token !== undefined) {
             this.#tokenPacer ??= createHubPacer('hub-api-token', 120, 960);
             pacer = this.#tokenPacer;
-            const loaded = await pacer.run(
-              () => this.#sendWithToken(req, { read, repositories }, attempt, token),
-              { signal, maxWaitMs: MAX_WAIT_MS },
+            const answer = await this.#paced(req, pacer, signal, () =>
+              this.#sendWithToken(req, { read, repositories }, attempt, token),
             );
-            if (loaded) return loaded;
-            this.#token.setAside();
+            if (typeof answer === 'object') return answer.value;
+            // A record can be refused to anyone, as a disabled one is, so its keyless repeat decides. A search names no repository, which leaves the token to blame.
+            recordRefused = answer === 'refused' && req.target !== undefined;
+            if (!recordRefused) this.#token.setAside();
           }
           pacer = this.#keylessPacers[req.quota];
-          return await pacer.run(() => this.#sendKeyless(req, read, attempt), {
-            signal,
-            maxWaitMs: MAX_WAIT_MS,
-          });
+          const value = await this.#paced(req, pacer, signal, async () =>
+            read(await this.#fetch(req, attempt)),
+          );
+          if (recordRefused) this.#token.setAside();
+          return value;
         },
         {
           operation: req.operation,
@@ -364,7 +386,7 @@ export class HubHttp {
       );
     } catch (error) {
       if (!(error instanceof McpError) || error.code !== JsonRpcErrorCode.RateLimited) throw error;
-      // A 429 can come without a wait, and the gate it closed then has one.
+      // A 429 can come without a wait. The gate it closed then has one, and a gate still open leaves the shortest.
       const retryAfter =
         error.data?.retryAfter ?? Math.max(1, Math.ceil(pacer.cooldown.remainingMs / 1_000));
       throw rateLimited(
@@ -384,34 +406,51 @@ export class HubHttp {
     this.#tokenPacer?.dispose();
   }
 
-  async #sendKeyless<T>(
+  /**
+   * Runs one attempt on a pacer and classifies its failure there, so that a 429 closes the pacer's gate. A 429 on another quota says nothing about this one, and leaves the gate open.
+   */
+  async #paced<T>(
     req: HubRequest,
-    read: AnswerReader<T>['read'],
-    scope: HubScope,
-  ): Promise<Loaded<T>> {
-    const answer = await this.#fetch(req, scope).catch((error: unknown) => {
-      throw classifyFailure(req, error);
-    });
-    return { value: read(answer), sizeBytes: answer.body.byteLength };
+    pacer: Pacer,
+    signal: AbortSignal,
+    send: () => Promise<T>,
+  ): Promise<T> {
+    const attempt = async (): Promise<T> => {
+      try {
+        return await send();
+      } catch (error) {
+        const failure = classifyFailure(req, error);
+        throw isOnOtherQuota(req, error)
+          ? new OtherQuotaError('A 429 on another quota.', { cause: failure })
+          : failure;
+      }
+    };
+    try {
+      return await pacer.run(attempt, { signal, maxWaitMs: MAX_WAIT_MS });
+    } catch (error) {
+      throw error instanceof OtherQuotaError ? error.cause : error;
+    }
   }
 
-  /** Undefined when the answer shows that the token has private access: a refusal, or a repository not marked public. */
+  /**
+   * The result, or why there is none to use: the Hub refused the request, or a repository in the answer is not marked public. The result is wrapped so that no `T` can read as one of those reasons.
+   */
   async #sendWithToken<T>(
     req: HubRequest,
     { read, repositories }: Required<AnswerReader<T>>,
     scope: HubScope,
     token: string,
-  ): Promise<Loaded<T> | undefined> {
+  ): Promise<{ value: T } | 'not_public' | 'refused'> {
     let answer: HubAnswer;
     try {
       answer = await this.#fetch(req, scope, token);
     } catch (error) {
-      if (isRefusal(error)) return;
-      throw classifyFailure(req, error);
+      if (isRefusal(error)) return 'refused';
+      throw error;
     }
     const value = read(answer);
     const allPublic = repositories(value).every((repo) => repo.private === false);
-    return allPublic ? { value, sizeBytes: answer.body.byteLength } : undefined;
+    return allPublic ? { value } : 'not_public';
   }
 
   /** Runs outside the pacers, so that a 429 on the owner's quota cannot close the keyless gate. */

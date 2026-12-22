@@ -282,7 +282,6 @@ describe('matching a filter value', () => {
       expect(await resolve('model', 'license', 'open use', reply)).toMatchObject({
         value: 'Open_Use',
       });
-      // The recorded list holds "license: apache-2.0" after "license:apache-2.0".
       expect(await resolve('model', 'license', 'APACHE-2.0')).toMatchObject({
         value: 'apache-2.0',
       });
@@ -354,7 +353,8 @@ describe('matching a filter value', () => {
         'text',
         ['text-classification', 'text-generation', 'text-to-speech'],
       ],
-      ['every word, in any order', 'model', 'task', 'Speech Text', ['text-to-speech']],
+      ['every word, with others between them', 'model', 'task', 'Text Speech', ['text-to-speech']],
+      ['none when the words come in another order', 'model', 'task', 'speech to text', []],
       ['a word of the label alone', 'model', 'other', 'experts', ['moe']],
       ['a letter outside ASCII in the label', 'model', 'language', 'BOKMÅL', ['nb']],
       ['none when one word is missing', 'model', 'task', 'text editing', []],
@@ -364,6 +364,39 @@ describe('matching a filter value', () => {
         status: 'unlisted',
         suggestions,
         value: text,
+      });
+    });
+  });
+
+  describe('a very long value', () => {
+    /** As many languages as the longest list the Hub publishes. Each label holds the letter a three times. */
+    const languages = () =>
+      list(
+        'language',
+        ...Array.from({ length: 8_340 }, (_, i): [string, string] => [`l${i}`, `Banana ${i}`]),
+      );
+
+    it('of many short words is looked for in a whole list', async () => {
+      const text = `${'a '.repeat(30_000)}zulu`;
+      expect(await resolve('model', 'language', text, languages())).toMatchObject({
+        status: 'unlisted',
+        suggestions: [],
+        value: text,
+      });
+    });
+
+    it.each([
+      ['spaces', ' '],
+      ['spaces, hyphens, and underscores in turn', ' -_'],
+    ])('is folded where it holds a run of %s', async (_case, run) => {
+      const text = `Apache${run.repeat(200_000)}2.0`;
+      expect(await resolve('model', 'license', text)).toMatchObject({
+        status: 'listed',
+        value: 'apache-2.0',
+      });
+      expect(await resolve('model', 'task', `text${run.repeat(200_000)}speech`)).toMatchObject({
+        status: 'unlisted',
+        suggestions: ['text-to-speech'],
       });
     });
   });
@@ -433,11 +466,25 @@ describe('a list that cannot be loaded', () => {
     });
   });
 
+  it('leaves out an entry whose value starts or ends with a space, which no filter can hold', async () => {
+    hub.on(
+      PATHS.model,
+      Response.json({
+        license: [
+          { id: 'license:apache-2.0', label: 'apache-2.0', type: 'license' },
+          { id: 'license: apache-2.0', label: ' apache-2.0', type: 'license' },
+        ],
+      }),
+    );
+    const { entries } = await store().get('model', 'license', never);
+    expect(entries.map(({ tag }) => tag)).toEqual(['license:apache-2.0']);
+  });
+
   it('is asked for again by the next call', async () => {
     const vocabularies = store();
     hub.on(PATHS.model, new Response('', { status: 401 }), recordedList('model', 'license'));
     await rejectionOf(vocabularies.get('model', 'license', never));
-    expect((await vocabularies.get('model', 'license', never)).entries).toHaveLength(6);
+    expect((await vocabularies.get('model', 'license', never)).entries).toHaveLength(5);
   });
 
   it('is given 15 seconds, retries included', async () => {
@@ -527,7 +574,7 @@ describe('the day a list is kept', () => {
     ])('serves the old copy and says it is stale: %s', async (_case, failure) => {
       const { copy, vocabularies } = await staleStore(...failure);
       expect(copy).toMatchObject({ fetchedAt: READ_AT, stale: true });
-      expect(copy.entries).toHaveLength(6);
+      expect(copy.entries).toHaveLength(5);
       expect(await vocabularies.resolve('model', 'license', 'Apache 2.0', never)).toMatchObject({
         status: 'listed',
         value: 'apache-2.0',
@@ -590,7 +637,7 @@ describe('callers that need the same list at once', () => {
     leaving.abort(reason);
     expect(await left).toBe(reason);
     answer();
-    expect((await stayed).entries).toHaveLength(6);
+    expect((await stayed).entries).toHaveLength(5);
     expect(hub.requests).toHaveLength(1);
   });
 
@@ -604,7 +651,7 @@ describe('callers that need the same list at once', () => {
     await left;
     answer();
     await vi.advanceTimersByTimeAsync(0);
-    expect((await vocabularies.get('model', 'license', never)).entries).toHaveLength(6);
+    expect((await vocabularies.get('model', 'license', never)).entries).toHaveLength(5);
     expect(hub.requests).toHaveLength(1);
   });
 
@@ -627,7 +674,7 @@ describe('callers that need the same list at once', () => {
       { data: { reason: 'vocabulary_unavailable' } },
       { data: { reason: 'vocabulary_unavailable' } },
     ]);
-    expect((await vocabularies.get('model', 'license', never)).entries).toHaveLength(6);
+    expect((await vocabularies.get('model', 'license', never)).entries).toHaveLength(5);
     expect(hub.requests).toHaveLength(2);
   });
 });

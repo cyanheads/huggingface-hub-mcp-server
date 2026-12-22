@@ -6,15 +6,21 @@
 const MAX_TOTAL_BYTES = 64 * 1024 * 1024;
 const MAX_ENTRY_BYTES = 4 * 1024 * 1024;
 
-/** A value and the size of the response body it was read from. */
-export interface Loaded<T> {
-  sizeBytes: number;
-  value: T;
-}
-
-interface Entry extends Loaded<unknown> {
+interface Entry {
   /** Epoch milliseconds. */
   expiresAt: number;
+  /** See {@link bytesHeldBy}. */
+  sizeBytes: number;
+  value: unknown;
+}
+
+/** About what a value takes in memory: 2 bytes for each UTF-16 unit of text, since an engine stores a string that way once one character is outside Latin-1, and 8 for each field or element. */
+function bytesHeldBy(value: unknown): number {
+  if (typeof value === 'string') return value.length * 2;
+  if (typeof value !== 'object' || value === null) return 0;
+  let bytes = 0;
+  for (const item of Object.values(value)) bytes += 8 + bytesHeldBy(item);
+  return bytes;
 }
 
 /** Keeps public Hub answers by request URL, dropping the least recently used first. */
@@ -24,20 +30,20 @@ export class ResponseCache {
   #totalBytes = 0;
 
   /**
-   * The value kept under `url`, or the one `load` returns. A failed load is not kept, and neither is an answer over 4 MiB.
+   * The value kept under `url`, or the one `load` returns. A failed load is not kept, and neither is a value that takes over 4 MiB.
    *
    * @param url - The request's full URL. One URL is always read into one type, which is what makes `T` safe.
    */
-  async getOrLoad<T>(url: string, ttlMs: number, load: () => Promise<Loaded<T>>): Promise<T> {
+  async getOrLoad<T>(url: string, ttlMs: number, load: () => Promise<T>): Promise<T> {
     const kept = this.#entries.get(url);
     if (kept && kept.expiresAt > Date.now()) {
       this.#entries.delete(url);
       this.#entries.set(url, kept);
       return kept.value as T;
     }
-    const loaded = await load();
-    this.#keep(url, { ...loaded, expiresAt: Date.now() + ttlMs });
-    return loaded.value;
+    const value = await load();
+    this.#keep(url, { expiresAt: Date.now() + ttlMs, sizeBytes: bytesHeldBy(value), value });
+    return value;
   }
 
   clear(): void {

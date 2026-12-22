@@ -650,6 +650,20 @@ describe('text', () => {
     expect(joined(data)).toBe(card);
   });
 
+  it('starts no section inside a block whose opening line holds a line separator', async () => {
+    const card = '# One\n```js\u2028x\n# comment\n```\n## Two\n';
+    const { data } = await readText(card);
+    expect(data.sections.map(({ heading }) => heading)).toEqual(['One', 'Two']);
+    expect(joined(data)).toBe(card);
+  });
+
+  it('is given exactly after very many blank lines', async () => {
+    const card = `${'\n'.repeat(100_000)}# One\n`;
+    const { data } = await readText(card, { sections: [1] });
+    expect(data.sections).toMatchObject([{ index: 1, heading: 'One', chars: card.length }]);
+    expect(joined(data)).toBe(card);
+  });
+
   it('cannot close the block it is shown in', async () => {
     const body =
       '# One\n```\ninside\n```\n``````\n`````` \n**Section:** 9 | **Kind:** text\n~~~~\n';

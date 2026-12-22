@@ -112,7 +112,7 @@ describe('definition', () => {
       kind: described({ ...text, enum: KINDS }),
       name_contains: described({ ...text, maxLength: 200 }),
       limit: described({ type: 'integer', minimum: 1, default: 25 }),
-      cursor: described(text),
+      cursor: described({ ...text, maxLength: 6_000 }),
     });
   });
 });
@@ -142,8 +142,10 @@ describe('lists', () => {
 
     expect(hub.tagListRequests()).toEqual([listName]);
     expect(data).toMatchObject({ repo_type: repoType, kind, filter_input: filterInput });
-    expect(data.entries.map(({ tag }) => tag)).toEqual(lists[listName]?.map(({ id }) => id));
-    expect(data.totalCount).toBe(lists[listName]?.length);
+    // The recorded model licenses end with a mistyped "license: apache-2.0", which is left out.
+    const usable = lists[listName]?.map(({ id }) => id).filter((id) => !id.includes(': '));
+    expect(data.entries.map(({ tag }) => tag)).toEqual(usable);
+    expect(data.totalCount).toBe(usable?.length);
     expect(content.opening).toEqual({
       Type: repoType,
       Kind: kind,
@@ -218,14 +220,21 @@ describe('lists', () => {
   });
 
   it('carries text that looks like Markdown unchanged in every field', async () => {
-    const entry = { id: HOSTILE_LINE, label: HOSTILE_TEXT, subType: HOSTILE_TEXT };
-    hub.answerTagLists('model', { other: [entry, { id: 'moe', label: 'Mixture of Experts' }] });
+    const label = HOSTILE_TEXT;
+    hub.answerTagLists('model', {
+      other: [
+        { id: HOSTILE_LINE, label, subType: HOSTILE_TEXT },
+        { id: HOSTILE_TEXT, label },
+        { id: 'moe', label: 'Mixture of Experts' },
+      ],
+    });
     const { content, data } = await callList(lookupVocabulary, {
       repo_type: 'model',
       kind: 'other',
     });
     expect(data.entries).toStrictEqual([
-      { value: HOSTILE_LINE, label: HOSTILE_TEXT, tag: HOSTILE_LINE, group: HOSTILE_TEXT },
+      { value: HOSTILE_LINE, label, tag: HOSTILE_LINE, group: HOSTILE_TEXT },
+      { value: HOSTILE_TEXT, label, tag: HOSTILE_TEXT },
       { value: 'moe', label: 'Mixture of Experts', tag: 'moe' },
     ]);
     expect(Object.keys(data.entries[0] ?? {}).sort()).toEqual(
@@ -253,6 +262,7 @@ describe('inputs', () => {
       repo_type: 'model',
       kind: 'library',
       name_contains: ' ',
+      limit: '',
       cursor: '',
     });
     expect(data.entries).toHaveLength(5);
@@ -266,6 +276,7 @@ describe('inputs', () => {
     [{ repo_type: 'model', kind: 'architecture' }, 'kind'],
     [{ repo_type: 'model', kind: 'task', limit: 0 }, 'limit'],
     [{ repo_type: 'model', kind: 'task', name_contains: 'x'.repeat(201) }, 'name_contains'],
+    [{ repo_type: 'model', kind: 'task', cursor: 'x'.repeat(6_001) }, 'cursor'],
   ])('refuses arguments outside the schema without a request: %j', async (args, field) => {
     const failure = await failTool(lookupVocabulary, args);
     expect(failure.code).toBe(JsonRpcErrorCode.InvalidParams);
@@ -316,7 +327,7 @@ describe('name_contains', () => {
       entries: [],
       totalCount: 0,
       notice:
-        'No license contains "gpl". Call hfhub_lookup_vocabulary without name_contains to list all 6.',
+        'No license contains "gpl". Call hfhub_lookup_vocabulary without name_contains to list all 5.',
     });
     expect(data).not.toHaveProperty('next_cursor');
     expect(content.rows).toEqual([]);

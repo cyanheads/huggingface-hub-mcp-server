@@ -11,6 +11,7 @@ import { sliceText } from '@/services/huggingface-hub/text-file.js';
 import { joinNotices } from '../notices.js';
 import { codeBlock, fieldLine, joinBlocks, joinLines, repoFields } from '../render.js';
 import {
+  optionalNumber,
   repoIdInput,
   repoOutput,
   repoTypeInput,
@@ -30,14 +31,12 @@ export const readFile = tool('hfhub_read_file', {
       .string()
       .describe('File to read, relative to the repository root, as hfhub_list_files returns it.'),
     revision: revisionInput,
-    offset: wholeNumber(0)
-      .default(0)
-      .describe('Position of the first character to return. Pass next_offset to continue.'),
-    max_chars: wholeNumber(1)
-      .default(24_000)
-      .describe(
-        'Most characters to return. There is no upper limit: a number past the end returns the rest of the file.',
-      ),
+    offset: optionalNumber(wholeNumber(0).default(0)).describe(
+      'Position of the first character to return. Pass next_offset to continue.',
+    ),
+    max_chars: optionalNumber(wholeNumber(1).default(24_000)).describe(
+      'Most characters to return. There is no upper limit: a number past the end returns the rest of the file.',
+    ),
   }),
   output: z.object({
     ...repoOutput,

@@ -14,6 +14,7 @@ import {
   type HubAnswer,
   HubHttp,
   type HubRequest,
+  type MaybePrivate,
   readJson,
 } from './http.js';
 import { currentRepoId } from './identifiers.js';
@@ -181,11 +182,6 @@ function toRepoFile(answer: HubAnswer, address: RepoAddress): RepoFile {
 
 const hasReason = (error: unknown, reason: string): boolean =>
   error instanceof McpError && error.data?.reason === reason;
-
-/** What the token check reads from every repository in an answer. */
-interface MaybePrivate {
-  private?: boolean | undefined;
-}
 
 /** How one repository type is searched. */
 interface SearchSpec<Repo extends MaybePrivate, Row> {
@@ -481,18 +477,18 @@ export class HubService {
       query: toQuery(params),
     };
     return this.#cache.getOrLoad(urlOf(req), LISTING_TTL_MS, async () => {
-      const { sizeBytes, value } = await this.#http.request(
+      const { next, repos } = await this.#http.request(
         req,
         {
           read: (answer) => ({
             next: nextCursor(answer, operation),
             repos: readJson(answer, schema.array(), operation),
           }),
-          repositories: ({ repos }) => repos,
+          repositories: (page) => page.repos,
         },
         ctx,
       );
-      return { sizeBytes, value: { ...value.next, rows: value.repos.map(toRow) } };
+      return { ...next, rows: repos.map(toRow) };
     });
   }
 
@@ -510,20 +506,19 @@ export class HubService {
       target: { repo },
     };
     return this.#cache.getOrLoad(urlOf(req), CONTENT_TTL_MS, async () => {
-      const { sizeBytes, value } = await this.#http.request(
+      const { address, found } = await this.#http.request(
         req,
         {
           read: (answer) => ({
             address: toAddress(answer, repo),
             found: readJson(answer, schema, operation),
           }),
-          repositories: ({ found }) => [found],
+          repositories: (record) => [record.found],
         },
         ctx,
       );
-      const { address, found } = value;
       const page = buildHubUrl(sitePath({ type: repo.type, id: address.repo_id }));
-      return { sizeBytes, value: toRecord(found, { ...address, hub_url: page.href }) };
+      return toRecord(found, { ...address, hub_url: page.href });
     });
   }
 }

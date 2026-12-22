@@ -381,6 +381,11 @@ describe('text', () => {
 describe('parts', () => {
   const DIGITS = '0123456789';
 
+  it('starts at the first character, and is as long as the default, for blanks', async () => {
+    const data = await readBody(DIGITS, { offset: '', max_chars: ' ' });
+    expect(data).toMatchObject({ text: DIGITS, offset: 0 });
+  });
+
   it.each<[{ max_chars?: number; offset?: number }, string, number | undefined]>([
     [{ max_chars: 9 }, '012345678', 9],
     [{ max_chars: 10 }, DIGITS, undefined],
