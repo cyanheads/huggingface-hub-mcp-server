@@ -336,7 +336,7 @@ describe('parseRepoId', () => {
         expect(parts.length).toBeLessThanOrEqual(2);
         expect(survivesUrlParser(parts)).toBe(true);
         // Every ID character is one a URL path carries unencoded.
-        expect(encodeURIComponent(parsed.value).replace('%2F', '/')).toBe(parsed.value);
+        expect(parts.map(encodeURIComponent)).toEqual(parts);
       }),
       { numRuns: 2_000 },
     );

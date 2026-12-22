@@ -255,8 +255,8 @@ describe('request', () => {
       'datasets/a/b/*/refs%2Fconvert%2Fparquet/x/train',
     ],
   ])('lists %s', async (_case, args, address) => {
-    hub.answer(`/api/${address.replace('*', 'tree')}`, json(tree));
-    hub.answer(`/api/${address.replace('*', 'treesize')}`, folderSize(1));
+    hub.answer(`/api/${address.replaceAll('*', 'tree')}`, json(tree));
+    hub.answer(`/api/${address.replaceAll('*', 'treesize')}`, folderSize(1));
     expect((await list(args)).entries).toHaveLength(tree.length);
   });
 
