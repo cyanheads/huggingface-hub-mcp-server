@@ -1,0 +1,60 @@
+{
+  "task_categories": [
+    {
+      "id": "task_categories:text-classification",
+      "label": "text-classification",
+      "type": "task_categories",
+      "subType": "nlp"
+    },
+    {
+      "id": "task_categories:token-classification",
+      "label": "token-classification",
+      "type": "task_categories",
+      "subType": "nlp"
+    }
+  ],
+  "task_ids": [
+    { "id": "task_ids:language-modeling", "label": "language-modeling", "type": "task_ids" },
+    {
+      "id": "task_ids:multi-class-classification",
+      "label": "multi-class-classification",
+      "type": "task_ids"
+    }
+  ],
+  "library": [
+    { "id": "library:datasets", "label": "Datasets", "type": "library" },
+    { "id": "library:mlcroissant", "label": "Croissant", "type": "library" }
+  ],
+  "license": [
+    { "id": "license:apache-2.0", "label": "apache-2.0", "type": "license" },
+    { "id": "license:mit", "label": "mit", "type": "license" },
+    { "id": "license:cc-by-4.0", "label": "cc-by-4.0", "type": "license" }
+  ],
+  "language": [
+    { "id": "language:en", "label": "English", "type": "language" },
+    { "id": "language:fra", "label": "French", "type": "language" },
+    { "id": "language:fr", "label": "French", "type": "language" },
+    { "id": "language:ja", "label": "Japanese", "type": "language" },
+    { "id": "language:eng", "label": "English", "type": "language" },
+    { "id": "language:jpn", "label": "Japanese", "type": "language" }
+  ],
+  "modality": [
+    { "id": "modality:3d", "label": "3D", "type": "modality" },
+    { "id": "modality:text", "label": "Text", "type": "modality" },
+    { "id": "modality:timeseries", "label": "Time-series", "type": "modality" }
+  ],
+  "format": [
+    { "id": "format:json", "label": "json", "type": "format" },
+    { "id": "format:parquet", "label": "parquet", "type": "format" },
+    { "id": "format:agent-traces", "label": "Traces", "type": "format" }
+  ],
+  "size_categories": [
+    { "id": "size_categories:n<1K", "label": "< 1K", "type": "size_categories" },
+    { "id": "size_categories:100K<n<1M", "label": "100K - 1M", "type": "size_categories" },
+    { "id": "size_categories:n>1T", "label": "> 1T", "type": "size_categories" }
+  ],
+  "other": [
+    { "id": "synthetic", "label": "Synthetic", "type": "other", "clickable": true },
+    { "id": "medical", "label": "medical", "type": "other", "clickable": true }
+  ]
+}

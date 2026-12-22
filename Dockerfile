@@ -129,7 +129,7 @@ ENV NODE_ENV=production
 # OCI image metadata (https://github.com/opencontainers/image-spec/blob/main/annotations.md)
 ARG APP_VERSION
 LABEL org.opencontainers.image.title="huggingface-hub-mcp-server"
-LABEL org.opencontainers.image.description="Search Hugging Face models, datasets, and Spaces by task, library, or license; read repository metadata, file trees, and commit history via MCP. STDIO or Streamable HTTP."
+LABEL org.opencontainers.image.description="Search Hugging Face models, datasets, and Spaces by task, library, or license; read repository metadata, model and dataset cards, and files via MCP. STDIO or Streamable HTTP."
 LABEL org.opencontainers.image.licenses="Apache-2.0"
 LABEL org.opencontainers.image.version="${APP_VERSION}"
 LABEL org.opencontainers.image.source="https://github.com/cyanheads/huggingface-hub-mcp-server"

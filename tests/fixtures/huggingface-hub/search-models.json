@@ -1,0 +1,179 @@
+[
+  {
+    "_id": "66fba7309482f97131bf08d6",
+    "id": "openai/whisper-large-v3-turbo",
+    "baseModels": {
+      "relation": "finetune",
+      "models": [{ "_id": "654a84cadff2f49007ce6c37", "id": "openai/whisper-large-v3" }]
+    },
+    "gated": false,
+    "lastModified": "2024-10-04T14:51:11.000Z",
+    "likes": 3562,
+    "trendingScore": 17,
+    "private": false,
+    "downloads": 4463707,
+    "downloadsAllTime": 134095229,
+    "safetensors": {
+      "parameters": { "F16": 808878080 },
+      "total": 808878080,
+      "totalFileSize": 1617824864
+    },
+    "tags": [
+      "transformers",
+      "safetensors",
+      "whisper",
+      "automatic-speech-recognition",
+      "audio",
+      "en",
+      "ja",
+      "no",
+      "arxiv:2212.04356",
+      "base_model:openai/whisper-large-v3",
+      "base_model:finetune:openai/whisper-large-v3",
+      "license:mit",
+      "eval-results",
+      "endpoints_compatible",
+      "region:us"
+    ],
+    "pipeline_tag": "automatic-speech-recognition",
+    "library_name": "transformers",
+    "createdAt": "2024-10-01T07:39:28.000Z"
+  },
+  {
+    "_id": "687954d31ba4287d60fdc4e1",
+    "id": "google/embeddinggemma-300m",
+    "gated": "manual",
+    "lastModified": "2025-09-25T15:11:17.000Z",
+    "likes": 2161,
+    "trendingScore": 4,
+    "private": false,
+    "downloads": 1500350,
+    "downloadsAllTime": 24076211,
+    "safetensors": {
+      "parameters": { "F32": 302863104 },
+      "total": 302863104,
+      "totalFileSize": 1211486072
+    },
+    "tags": [
+      "sentence-transformers",
+      "safetensors",
+      "gemma3_text",
+      "sentence-similarity",
+      "feature-extraction",
+      "arxiv:2509.20354",
+      "license:gemma",
+      "region:us"
+    ],
+    "pipeline_tag": "sentence-similarity",
+    "library_name": "sentence-transformers",
+    "createdAt": "2025-07-17T19:53:55.000Z"
+  },
+  {
+    "_id": "000000000000000000000001",
+    "id": "example-quantizer/Qwen3.8-27B-GGUF",
+    "baseModels": {
+      "relation": "quantized",
+      "models": [{ "_id": "6a72f2e302294c7d32dd278e", "id": "Qwen/Qwen3.8-27B" }]
+    },
+    "gated": false,
+    "lastModified": "2026-11-12T02:15:52.000Z",
+    "likes": 6253,
+    "trendingScore": 26,
+    "private": false,
+    "downloads": 8680281,
+    "downloadsAllTime": 37468977,
+    "tags": [
+      "gguf",
+      "qwen3_5",
+      "base_model:Qwen/Qwen3.8-27B",
+      "base_model:quantized:Qwen/Qwen3.8-27B",
+      "license:apache-2.0",
+      "region:us",
+      "conversational"
+    ],
+    "createdAt": "2026-08-13T08:28:40.000Z"
+  },
+  {
+    "_id": "000000000000000000000002",
+    "id": "example-lab/InternVL2-1B",
+    "baseModels": {
+      "relation": "merge",
+      "models": [
+        { "_id": "000000000000000000000003", "id": "example-lab/InternViT-300M-448px" },
+        { "_id": "665d877e957df09a0751515e", "id": "Qwen/Qwen2-0.5B-Instruct" }
+      ]
+    },
+    "gated": false,
+    "lastModified": "2025-03-25T05:55:15.000Z",
+    "likes": 84,
+    "trendingScore": 0,
+    "private": false,
+    "downloads": 775522,
+    "downloadsAllTime": 12820087,
+    "safetensors": {
+      "parameters": { "BF16": 938158976 },
+      "total": 938158976,
+      "totalFileSize": 1876395376
+    },
+    "tags": [
+      "transformers",
+      "safetensors",
+      "custom_code",
+      "image-text-to-text",
+      "arxiv:2312.14238",
+      "arxiv:2404.16821",
+      "base_model:example-lab/InternViT-300M-448px",
+      "base_model:merge:example-lab/InternViT-300M-448px",
+      "base_model:Qwen/Qwen2-0.5B-Instruct",
+      "base_model:merge:Qwen/Qwen2-0.5B-Instruct",
+      "license:mit",
+      "region:us"
+    ],
+    "pipeline_tag": "image-text-to-text",
+    "library_name": "transformers",
+    "createdAt": "2024-07-08T05:28:49.000Z"
+  },
+  {
+    "_id": "000000000000000000000004",
+    "id": "example-org/document-models",
+    "gated": false,
+    "lastModified": "2025-12-03T10:16:37.000Z",
+    "likes": 229,
+    "trendingScore": 2,
+    "private": false,
+    "downloads": 1856602,
+    "downloadsAllTime": 30791875,
+    "tags": [
+      "transformers",
+      "arxiv:2408.09869",
+      "doi:10.57967/hf/0001",
+      "license:cdla-permissive-2.0",
+      "license:apache-2.0",
+      "region:us"
+    ],
+    "library_name": "transformers",
+    "createdAt": "2024-07-02T12:26:11.000Z"
+  },
+  {
+    "_id": "621ffdc136468d709f17ea62",
+    "id": "openai/clip-vit-base-patch32",
+    "gated": false,
+    "lastModified": "2024-02-29T09:45:55.000Z",
+    "likes": 1063,
+    "trendingScore": 2,
+    "private": false,
+    "downloads": 14963179,
+    "downloadsAllTime": 737560525,
+    "tags": [
+      "transformers",
+      "pytorch",
+      "clip",
+      "zero-shot-image-classification",
+      "arxiv:2103.00020",
+      "region:us"
+    ],
+    "pipeline_tag": "zero-shot-image-classification",
+    "library_name": "transformers",
+    "createdAt": "2022-03-02T23:29:05.000Z"
+  }
+]

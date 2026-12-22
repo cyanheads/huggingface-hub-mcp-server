@@ -1,0 +1,42 @@
+{
+  "_id": "000000000000000000000031",
+  "id": "example-org/MiniMax-H3-repackaged",
+  "private": false,
+  "library_name": "diffusion-single-file",
+  "downloads": 36910975,
+  "downloadsAllTime": 138867325,
+  "likes": 2859,
+  "trendingScore": 37,
+  "gated": false,
+  "disabled": false,
+  "lastModified": "2026-12-22T12:33:20.000Z",
+  "sha": "0000000000000000000000000000000000000031",
+  "tags": [
+    "diffusion-single-file",
+    "comfyui",
+    "base_model:MiniMaxAI/MiniMax-H3",
+    "base_model:finetune:MiniMaxAI/MiniMax-H3",
+    "license:other",
+    "region:us"
+  ],
+  "cardData": {
+    "license": "other",
+    "license_name": "minimax-h3-community-license-agreement",
+    "license_link": "https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE",
+    "tags": ["comfyui", "diffusion-single-file"],
+    "base_model": ["MiniMaxAI/MiniMax-H3"]
+  },
+  "baseModels": {
+    "relation": "finetune",
+    "models": [{ "_id": "6a68883e4b75c98247e1b73c", "id": "MiniMaxAI/MiniMax-H3" }]
+  },
+  "createdAt": "2026-07-30T22:36:12.000Z",
+  "childrenModelCount": {
+    "adapter": 63,
+    "merge": 12,
+    "quantized": 17,
+    "drafter": 0,
+    "finetune": 36
+  },
+  "usedStorage": 545788467027
+}

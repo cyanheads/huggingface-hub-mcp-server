@@ -1,0 +1,38 @@
+{
+  "_id": "000000000000000000000051",
+  "id": "example-user/speech-demo",
+  "private": false,
+  "disabled": false,
+  "likes": 3609,
+  "trendingScore": 5,
+  "lastModified": "2025-04-09T20:21:52.000Z",
+  "sha": "0000000000000000000000000000000000000051",
+  "tags": ["gradio", "mcp-server", "region:us"],
+  "cardData": {
+    "title": "Speech Demo",
+    "emoji": "❤️",
+    "colorFrom": "indigo",
+    "colorTo": "pink",
+    "sdk": "gradio",
+    "sdk_version": "5.24.0",
+    "app_file": "app.py",
+    "pinned": true,
+    "license": "apache-2.0",
+    "short_description": "Upgraded to v1.0!",
+    "disable_embedding": true
+  },
+  "sdk": "gradio",
+  "models": ["example-user/speech-82M"],
+  "createdAt": "2024-11-02T08:32:25.000Z",
+  "usedStorage": 5453930,
+  "runtime": {
+    "stage": "RUNNING",
+    "hardware": { "current": "cpu-basic", "requested": "zero-a10g" },
+    "gcTimeout": 172800,
+    "replicas": { "current": 1, "requested": 1 },
+    "devMode": false,
+    "domains": [{ "domain": "example-user-speech-demo.hf.space", "stage": "READY" }],
+    "sha": "0000000000000000000000000000000000000051",
+    "pySpacesVersion": "0.49.3"
+  }
+}

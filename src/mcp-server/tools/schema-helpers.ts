@@ -1,0 +1,197 @@
+/**
+ * @fileoverview Inputs and output fields that several tools share. Form clients send every unset field as `''`, so each optional string, enum, and list here reads a blank as unset; optional numbers and booleans stay unwrapped, because the framework repairs `"25"` and `"true"` only on fields without a preprocess.
+ * @module mcp-server/tools/schema-helpers
+ */
+
+import { z } from '@cyanheads/mcp-ts-core';
+import { REPO_TYPES } from '@/services/huggingface-hub/types.js';
+
+/** Trims a string and turns a blank one into `undefined`. */
+export function blankToUndefined(value: unknown): unknown {
+  return typeof value === 'string' ? value.trim() || undefined : value;
+}
+
+/** Reads a one-line input: trims it, turns a blank into `undefined`, and turns each run of whitespace into one space, since Markdown shows a line break in a code span as a space. */
+function toOneLine(value: unknown): unknown {
+  const text = blankToUndefined(value);
+  return typeof text === 'string' ? text.replace(/\s+/g, ' ') : text;
+}
+
+const foldName = (name: string): string => name.toLowerCase().replace(/[\s_-]+/g, '');
+
+/**
+ * Preprocess for an enum input: a blank reads as unset, and case, spaces, hyphens, and underscores are ignored. Text that names no option passes through, so the enum rejects it and lists the options.
+ *
+ * @param aliases - Other spellings with one certain meaning.
+ */
+export function foldEnum<const T extends readonly string[]>(
+  options: T,
+  aliases: Readonly<Record<string, T[number]>> = {},
+): (value: unknown) => unknown {
+  const byName = new Map<string, string>([
+    ...Object.entries(aliases).map(([alias, option]) => [foldName(alias), option] as const),
+    ...options.map((option) => [foldName(option), option] as const),
+  ]);
+  return (value) => {
+    const text = blankToUndefined(value);
+    return typeof text === 'string' ? (byName.get(foldName(text)) ?? text) : text;
+  };
+}
+
+/**
+ * Preprocess for a list input: a lone string or number becomes a one-element list, each element is read as one line, blank elements are dropped, and an empty list reads as unset. A string that starts with `[` is left for the framework, which parses a stringified list.
+ */
+export function toList(value: unknown): unknown {
+  const given = blankToUndefined(value);
+  const isLone = typeof given === 'number' || (typeof given === 'string' && !given.startsWith('['));
+  const list = isLone ? [given] : given;
+  if (!Array.isArray(list)) return list;
+  const kept = list.map(toOneLine).filter((item) => item !== undefined);
+  return kept.length > 0 ? kept : undefined;
+}
+
+/** An optional one-line text input. */
+export const optionalText = (maxChars?: number) =>
+  z.preprocess(
+    toOneLine,
+    (maxChars === undefined ? z.string() : z.string().max(maxChars)).optional(),
+  );
+
+/** An integer of at least `minimum` that advertises no maximum; `.int()` alone advertises 9007199254740991. */
+export const wholeNumber = (minimum: number) =>
+  z.number().int().min(minimum).meta({ maximum: undefined });
+
+const PLURAL_REPO_TYPES = { models: 'model', datasets: 'dataset', spaces: 'space' } as const;
+
+/** Preprocess for a `repo_type` enum of any subset of the types. The plurals read as the singular. */
+export const foldRepoType = foldEnum(REPO_TYPES, PLURAL_REPO_TYPES);
+
+/** `repo_type`. Required, because one ID can exist under several types. */
+export const repoTypeInput = z
+  .preprocess(foldRepoType, z.enum(REPO_TYPES))
+  .describe('Kind of repository: model, dataset, or space.');
+
+/** `repo_id`. The handler reads it with `parseRepoId`, which also checks its length. */
+export const repoIdInput = z
+  .string()
+  .describe(
+    'Repository ID as namespace/name, exactly as a search returns it. Its huggingface.co address works too.',
+  );
+
+/** `revision`. The handler checks it with `parseRevision`. */
+export const revisionInput = z
+  .preprocess(blankToUndefined, z.string().default('main'))
+  .describe(
+    'Branch, tag, commit hash, or ref such as refs/convert/parquet. A commit hash keeps later calls on the same version.',
+  );
+
+/** `path` of a folder: a blank or `/` is the root, which reads as unset. The handler checks the rest with `parsePath`. */
+export const folderPathInput = z
+  .preprocess(
+    (value) => (typeof value === 'string' && /^\s*\/?\s*$/.test(value) ? undefined : value),
+    z.string().optional(),
+  )
+  .describe('Folder to list, relative to the repository root. Omit for the root.');
+
+/** `sections` of a README. Digits sent as text are read as numbers here, which the framework does not do behind a preprocess. */
+export const sectionsInput = z
+  .preprocess((value) => {
+    const list = toList(value);
+    return Array.isArray(list)
+      ? list.map((item) => (typeof item === 'string' && /^\d+$/.test(item) ? Number(item) : item))
+      : list;
+  }, z.array(wholeNumber(0)).max(100).optional())
+  .describe(
+    'Section numbers from the outline, up to 100. Section 0 is the metadata block. Omit for the whole card, or for its outline when the card is long.',
+  );
+
+/** `cursor` of any list. */
+export const cursorInput = optionalText().describe(
+  'next_cursor from the page before. Send it with the same arguments; only limit may change.',
+);
+
+/** `name_contains` of a list this server filters itself, with {@link wordMatcher}. */
+export const nameContainsInput = optionalText(200).describe(
+  'Words to look for. Every word must appear; case and accents are ignored.',
+);
+
+const foldText = (text: string): string =>
+  text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+
+/** A test for whether every word of `filter` appears in at least one of the given texts, ignoring case and accents. */
+export function wordMatcher(filter: string): (...texts: readonly string[]) => boolean {
+  const words = foldText(filter).split(/\s+/).filter(Boolean);
+  return (...texts) => {
+    const folded = texts.map(foldText);
+    return words.every((word) => folded.some((text) => text.includes(word)));
+  };
+}
+
+/** Search inputs with one meaning on every search tool. */
+export const queryInput = optionalText(200).describe(
+  'Words to match in repository IDs; an ID must hold all of them. A whole ID works too.',
+);
+export const authorInput = optionalText(96).describe(
+  'One user or organization: the namespace before the slash in an ID. Case must match.',
+);
+export const arxivIdInput = optionalText().describe(
+  'arXiv ID of a paper the repository is tagged with, such as 2401.12345. An arXiv: prefix, an arxiv.org address, and a version suffix are accepted.',
+);
+export const gatedInput = z
+  .boolean()
+  .optional()
+  .describe(
+    'true for repositories whose files need approval, granted automatically or by the authors; false for open ones. Omit for both.',
+  );
+export const licenseInput = optionalText().describe(
+  'One declared license, such as apache-2.0. Filters combine with AND, so compare licenses with one search each.',
+);
+export const languageInput = optionalText().describe(
+  'One language, as a code or an English name: ja or Japanese.',
+);
+/** Extra tags. Each search describes it with its own examples. */
+export const tagsInput = z.preprocess(toList, z.array(z.string()).max(10).optional());
+
+/** Output fields that name the repository a tool read. */
+export const repoOutput = {
+  repo_type: z.enum(REPO_TYPES).describe('Kind of repository.'),
+  repo_id: z.string().describe('Current repository ID.'),
+  requested_id: z
+    .string()
+    .optional()
+    .describe('The ID that was asked for, when the Hub now uses another.'),
+} satisfies Record<string, z.ZodType>;
+
+/** Output fields of a search row and of a repository record, for every type. */
+export const activityOutput = {
+  licenses: z
+    .array(z.string())
+    .describe('Licenses the author declared. Empty when none is declared; can hold several.'),
+  likes: z.number().optional().describe('Likes on the Hub.'),
+  trending_score: z.number().optional().describe('The score the Hub sorts trending by.'),
+  created_at: z
+    .string()
+    .optional()
+    .describe(
+      'Creation time (ISO 8601). The Hub kept none before 2022-03-02, so older repositories show that day.',
+    ),
+  last_modified: z.string().optional().describe('Time of the last change (ISO 8601).'),
+} satisfies Record<string, z.ZodType>;
+
+/** Output fields that models and datasets have and Spaces do not. */
+export const downloadOutput = {
+  gated: z
+    .string()
+    .optional()
+    .describe('no, auto (approved on request), or manual (reviewed by the authors).'),
+  downloads_30d: z.number().optional().describe('Downloads in the last 30 days.'),
+  downloads_all_time: z.number().optional().describe('All-time downloads.'),
+} satisfies Record<string, z.ZodType>;
+
+/** `next_cursor` of any list. */
+export const nextCursorOutput = z
+  .string()
+  .optional()
+  .describe(
+    'Present only while more rows remain. For the next page, call again with the same arguments and this value as cursor.',
+  );

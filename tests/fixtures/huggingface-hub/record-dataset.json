@@ -1,0 +1,66 @@
+{
+  "_id": "000000000000000000000041",
+  "id": "example-user/reading-questions",
+  "private": false,
+  "downloads": 91847,
+  "downloadsAllTime": 34886484,
+  "likes": 302,
+  "trendingScore": 0,
+  "gated": false,
+  "disabled": false,
+  "lastModified": "2024-03-04T13:55:27.000Z",
+  "sha": "0000000000000000000000000000000000000041",
+  "tags": [
+    "task_categories:question-answering",
+    "task_ids:open-domain-qa",
+    "task_ids:extractive-qa",
+    "annotations_creators:crowdsourced",
+    "language_creators:crowdsourced",
+    "multilinguality:monolingual",
+    "source_datasets:original",
+    "language:en",
+    "license:cc-by-sa-4.0",
+    "size_categories:100K<n<1M",
+    "format:parquet",
+    "modality:text",
+    "library:datasets",
+    "library:pandas",
+    "arxiv:1806.03822",
+    "arxiv:1606.05250",
+    "region:us"
+  ],
+  "cardData": {
+    "annotations_creators": ["crowdsourced"],
+    "language_creators": ["crowdsourced"],
+    "language": ["en"],
+    "license": ["cc-by-sa-4.0"],
+    "multilinguality": ["monolingual"],
+    "size_categories": ["100K<n<1M"],
+    "source_datasets": ["original"],
+    "task_categories": ["question-answering"],
+    "task_ids": ["open-domain-qa", "extractive-qa"],
+    "paperswithcode_id": "reading-questions",
+    "pretty_name": "Reading Questions 2.0",
+    "dataset_info": {
+      "config_name": "reading_questions",
+      "features": [
+        { "name": "id", "dtype": "string" },
+        { "name": "answers", "sequence": [{ "name": "text", "dtype": "string" }] }
+      ],
+      "splits": [{ "name": "train", "num_bytes": 116732025, "num_examples": 130319 }],
+      "download_size": 17720493,
+      "dataset_size": 128393116
+    },
+    "configs": [
+      {
+        "config_name": "reading_questions",
+        "data_files": [{ "split": "train", "path": "reading_questions/train-*" }],
+        "default": true
+      }
+    ]
+  },
+  "description": "\n\t\n\t\t\n\t\n\t\n\t\tDataset Card for Reading Questions 2.0\n\t\n\n\n\t\n\t\t\n\t\n\t\n\t\tDataset Summary\n\t\n\nA reading comprehension dataset, consisting of questions posed by crowdworkers on a set of Wikipedia articles.",
+  "mainSize": 17730583,
+  "createdAt": "2022-03-02T23:29:22.000Z",
+  "usedStorage": 17738055
+}

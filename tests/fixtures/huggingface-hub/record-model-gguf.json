@@ -1,0 +1,43 @@
+{
+  "_id": "000000000000000000000032",
+  "id": "example-user/Llama-3.1-8B-Instruct-GGUF",
+  "private": false,
+  "pipeline_tag": "text-generation",
+  "downloads": 396884,
+  "likes": 445,
+  "gated": false,
+  "disabled": false,
+  "lastModified": "2024-12-01T04:12:27.000Z",
+  "sha": "0000000000000000000000000000000000000032",
+  "tags": [
+    "gguf",
+    "facebook",
+    "meta",
+    "text-generation",
+    "en",
+    "de",
+    "base_model:meta-llama/Llama-3.1-8B-Instruct",
+    "base_model:quantized:meta-llama/Llama-3.1-8B-Instruct",
+    "license:llama3.1",
+    "region:us"
+  ],
+  "cardData": {
+    "base_model": "meta-llama/Meta-Llama-3.1-8B-Instruct",
+    "language": ["en", "de"],
+    "license": "llama3.1",
+    "pipeline_tag": "text-generation",
+    "tags": ["facebook", "meta"],
+    "quantized_by": "example-user"
+  },
+  "createdAt": "2024-07-23T15:36:34.000Z",
+  "gguf": {
+    "total": 8030261312,
+    "architecture": "llama",
+    "context_length": 131072,
+    "chat_template": "{{- bos_token }}\n{%- if custom_tools is defined %}\n    {%- set tools = custom_tools",
+    "bos_token": "<|begin_of_text|>",
+    "eos_token": "<|eot_id|>",
+    "totalFileSize": 32128885888
+  },
+  "usedStorage": 538821279080
+}

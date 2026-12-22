@@ -1,6 +1,6 @@
 # huggingface-hub-mcp-server - Directory Structure
 
-Generated on: 2026-12-22 13:30:35
+Generated on: 2026-12-22 15:23:01
 
 ```text
 huggingface-hub-mcp-server/
@@ -134,33 +134,108 @@ huggingface-hub-mcp-server/
 │   ├── prune-musl-packages.ts
 │   ├── release-github.ts
 │   └── tree.ts
+├── skills/
+│   └── huggingface-hub-guide/
+│       └── SKILL.md
 ├── src/
+│   ├── config/
+│   │   └── server-config.ts
 │   ├── mcp-server/
-│   │   ├── prompts/
-│   │   │   └── definitions/
-│   │   │       └── echo.prompt.ts
-│   │   ├── resources/
-│   │   │   └── definitions/
-│   │   │       ├── echo-app-ui.app-resource.ts
-│   │   │       └── echo.resource.ts
 │   │   └── tools/
-│   │       └── definitions/
-│   │           ├── echo-app.app-tool.ts
-│   │           └── echo.tool.ts
+│   │       ├── definitions/
+│   │       │   ├── get-repo.tool.ts
+│   │       │   ├── list-files.tool.ts
+│   │       │   ├── list-refs.tool.ts
+│   │       │   ├── lookup-vocabulary.tool.ts
+│   │       │   ├── read-card.tool.ts
+│   │       │   ├── read-file.tool.ts
+│   │       │   ├── search-datasets.tool.ts
+│   │       │   ├── search-models.tool.ts
+│   │       │   └── search-spaces.tool.ts
+│   │       ├── count-limit.ts
+│   │       ├── cursor.ts
+│   │       ├── notices.ts
+│   │       ├── render.ts
+│   │       └── schema-helpers.ts
+│   ├── services/
+│   │   └── huggingface-hub/
+│   │       ├── cache.ts
+│   │       ├── card.ts
+│   │       ├── http.ts
+│   │       ├── hub-service.ts
+│   │       ├── hub-token.ts
+│   │       ├── identifiers.ts
+│   │       ├── normalize.ts
+│   │       ├── schemas.ts
+│   │       ├── text-file.ts
+│   │       ├── types.ts
+│   │       └── vocabulary.ts
 │   └── index.ts
 ├── tests/
+│   ├── config/
+│   │   └── server-config.test.ts
+│   ├── fixtures/
+│   │   └── huggingface-hub/
+│   │       ├── card-long.md
+│   │       ├── card-short.md
+│   │       ├── errors.json
+│   │       ├── example-calls.ts
+│   │       ├── read-card.ts
+│   │       ├── record-dataset-no-card.json
+│   │       ├── record-dataset.json
+│   │       ├── record-model-gguf.json
+│   │       ├── record-model-license-other.json
+│   │       ├── record-model.json
+│   │       ├── record-space.json
+│   │       ├── refs.json
+│   │       ├── scan-flagged.json
+│   │       ├── search-datasets.json
+│   │       ├── search-models.json
+│   │       ├── search-spaces.json
+│   │       ├── success-headers.json
+│   │       ├── tree-gated.json
+│   │       ├── tree-last-commits.json
+│   │       ├── tree-recursive.json
+│   │       ├── tree.json
+│   │       ├── vocabulary-datasets.json
+│   │       └── vocabulary-models.json
 │   ├── fuzz/
-│   │   └── echo-tool.fuzz.test.ts
+│   │   └── tools.fuzz.test.ts
+│   ├── helpers/
+│   │   ├── hub-fetch.ts
+│   │   ├── stand-in-hub.ts
+│   │   └── tool-harness.ts
 │   ├── integration/
-│   │   └── echo-contract.int.test.ts
-│   ├── prompts/
-│   │   └── echo.prompt.test.ts
-│   ├── resources/
-│   │   └── echo.resource.test.ts
+│   │   └── server-contract.int.test.ts
+│   ├── services/
+│   │   └── huggingface-hub/
+│   │       ├── cache.test.ts
+│   │       ├── card.test.ts
+│   │       ├── http.test.ts
+│   │       ├── hub-service.test.ts
+│   │       ├── hub-token.test.ts
+│   │       ├── identifiers.test.ts
+│   │       ├── normalize.test.ts
+│   │       ├── schemas.test.ts
+│   │       ├── text-file.test.ts
+│   │       └── vocabulary.test.ts
 │   ├── smoke/
 │   │   └── definitions.smoke.test.ts
 │   └── tools/
-│       └── echo.tool.test.ts
+│       ├── count-limit.test.ts
+│       ├── cursor.test.ts
+│       ├── get-repo.tool.test.ts
+│       ├── list-files.tool.test.ts
+│       ├── list-refs.tool.test.ts
+│       ├── lookup-vocabulary.tool.test.ts
+│       ├── notices.test.ts
+│       ├── read-card.tool.test.ts
+│       ├── read-file.tool.test.ts
+│       ├── render.test.ts
+│       ├── schema-helpers.test.ts
+│       ├── search-datasets.tool.test.ts
+│       ├── search-models.tool.test.ts
+│       └── search-spaces.tool.test.ts
 ├── .dockerignore
 ├── .env.example
 ├── .gitattributes

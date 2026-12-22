@@ -1,0 +1,62 @@
+{
+  "_id": "6698d8a0653e4babe21e1e7d",
+  "id": "meta-llama/Llama-3.1-8B-Instruct",
+  "private": false,
+  "pipeline_tag": "text-generation",
+  "library_name": "transformers",
+  "downloads": 3433388,
+  "downloadsAllTime": 198781986,
+  "likes": 8490,
+  "trendingScore": 41,
+  "gated": "manual",
+  "disabled": false,
+  "lastModified": "2024-09-25T17:00:57.000Z",
+  "sha": "0e9e39f249a16976918f6564b8830bc894c89659",
+  "tags": [
+    "transformers",
+    "safetensors",
+    "llama",
+    "text-generation",
+    "facebook",
+    "meta",
+    "en",
+    "de",
+    "th",
+    "dataset:example-org/instruction-pairs",
+    "arxiv:2204.05149",
+    "doi:10.57967/hf/0002",
+    "base_model:meta-llama/Llama-3.1-8B",
+    "base_model:finetune:meta-llama/Llama-3.1-8B",
+    "license:llama3.1",
+    "region:us"
+  ],
+  "cardData": {
+    "language": ["en", "de", "th"],
+    "license": "llama3.1",
+    "base_model": "meta-llama/Meta-Llama-3.1-8B",
+    "datasets": ["example-org/instruction-pairs"],
+    "pipeline_tag": "text-generation",
+    "tags": ["facebook", "meta"],
+    "extra_gated_prompt": "### LLAMA 3.1 COMMUNITY LICENSE AGREEMENT\nLlama 3.1 Version Release Date: July 23, 2024",
+    "extra_gated_fields": { "First Name": "text", "Country": "country" },
+    "extra_gated_button_content": "Submit"
+  },
+  "baseModels": {
+    "relation": "finetune",
+    "models": [{ "_id": "66944f1fe0c5c2e493a804f5", "id": "meta-llama/Llama-3.1-8B" }]
+  },
+  "createdAt": "2024-07-18T08:56:00.000Z",
+  "safetensors": {
+    "parameters": { "BF16": 8030261248, "I64": 64 },
+    "total": 8030261312,
+    "totalFileSize": 16060580326
+  },
+  "childrenModelCount": {
+    "adapter": 3177,
+    "merge": 106,
+    "quantized": 1026,
+    "drafter": 0,
+    "finetune": 3325
+  },
+  "usedStorage": 32123357950
+}

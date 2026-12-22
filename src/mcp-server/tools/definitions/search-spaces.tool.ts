@@ -1,0 +1,199 @@
+/**
+ * @fileoverview hfhub_search_spaces: one page of public Spaces, filtered and ranked by the Hub.
+ * @module mcp-server/tools/definitions/search-spaces.tool
+ */
+
+import { tool, z } from '@cyanheads/mcp-ts-core';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
+import { getHubService } from '@/services/huggingface-hub/hub-service.js';
+import { parseRepoId } from '@/services/huggingface-hub/identifiers.js';
+import { SPACE_SDKS, SPACE_SORTS, type SpaceSearch } from '@/services/huggingface-hub/types.js';
+import { applyCountLimit, countLimit, HUB_PAGE_CAP } from '../count-limit.js';
+import { hubCursor } from '../cursor.js';
+import { listFilters, searchEnrichment, searchNotice, searchTrailer } from '../notices.js';
+import {
+  activityFields,
+  fieldLine,
+  joinBlocks,
+  joinLines,
+  licenseField,
+  nextPageLine,
+} from '../render.js';
+import {
+  activityOutput,
+  authorInput,
+  cursorInput,
+  foldEnum,
+  nextCursorOutput,
+  optionalText,
+  queryInput,
+  tagsInput,
+} from '../schema-helpers.js';
+
+const TOOL = 'hfhub_search_spaces';
+
+export const searchSpaces = tool(TOOL, {
+  title: 'Search Hub Spaces',
+  description:
+    'Search public Spaces, the demo apps hosted on the Hugging Face Hub, by SDK, author, tag, or the model or dataset they use. Filters combine with AND. The query matches words in repository IDs, not titles or descriptions. Each row gives the title, short description, SDK, running state, declared license, linked models and datasets, and likes. Spaces have no download counts, and the Hub cannot filter them by license. The Hub reports no match total; next_cursor means more follow. Open one Space with hfhub_get_repo.',
+  annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
+  input: z.object({
+    query: queryInput,
+    author: authorInput,
+    sdk: z
+      .preprocess(foldEnum(SPACE_SDKS), z.enum(SPACE_SDKS).optional())
+      .describe('SDK the Space is built on.'),
+    uses_model: optionalText().describe(
+      'ID of a model the Space links. Matches only the spelling the Space lists: gpt2 and openai-community/gpt2 find different Spaces.',
+    ),
+    uses_dataset: optionalText().describe(
+      'ID of a dataset the Space links, in the spelling the Space lists.',
+    ),
+    tags: tagsInput.describe(
+      'Other tags a Space must carry, up to 10, each exactly as a record shows it. mcp-server finds Spaces that expose an MCP server.',
+    ),
+    sort: z
+      .preprocess(foldEnum(SPACE_SORTS), z.enum(SPACE_SORTS).default('likes'))
+      .describe('Sort order, always descending: likes, trending, created, or modified.'),
+    limit: countLimit(HUB_PAGE_CAP, 25).describe(
+      `Spaces to return per page, at most ${HUB_PAGE_CAP}.`,
+    ),
+    cursor: cursorInput,
+  }),
+  output: z.object({
+    spaces: z
+      .array(
+        z
+          .object({
+            repo_id: z.string().describe('Space ID. Pass it to the other tools as repo_id.'),
+            title: z.string().optional().describe('Title the author gave it.'),
+            short_description: z.string().optional().describe("The author's one-line summary."),
+            sdk: z.string().optional().describe('SDK it is built on.'),
+            runtime_stage: z
+              .string()
+              .optional()
+              .describe(
+                'Running state as the Hub reports it, such as RUNNING, SLEEPING, PAUSED, or RUNTIME_ERROR.',
+              ),
+            models: z.array(z.string()).describe('IDs of every model it links. Empty when none.'),
+            datasets: z
+              .array(z.string())
+              .describe('IDs of every dataset it links. Empty when none.'),
+            ...activityOutput,
+          })
+          .describe('One Space.'),
+      )
+      .describe('Spaces on this page, in sort order.'),
+    next_cursor: nextCursorOutput,
+  }),
+  enrichment: searchEnrichment,
+  enrichmentTrailer: searchTrailer,
+  errors: [
+    {
+      reason: 'invalid_repo_id',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'uses_model or uses_dataset is not a Hub ID',
+      recovery:
+        'Pass uses_model as hfhub_search_models returns repo_id, and uses_dataset as hfhub_search_datasets returns it.',
+    },
+    {
+      reason: 'invalid_cursor',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'The cursor is malformed, came from another call, or was refused by the Hub',
+      recovery:
+        'Repeat hfhub_search_spaces with the same arguments that returned this cursor, or omit cursor to start from the first page.',
+    },
+    {
+      reason: 'rate_limited',
+      code: JsonRpcErrorCode.RateLimited,
+      when: "The Hub answered 429, or this server's shared quota is spent for the current window",
+      retryable: true,
+      thrownBy: 'service',
+      recovery:
+        'Wait the number of seconds in retryAfter, then call hfhub_search_spaces again with the same arguments.',
+    },
+  ],
+
+  async handler(input, ctx) {
+    ctx.enrich({ appliedSort: input.sort, appliedFilters: [] });
+    const usesModel =
+      input.uses_model === undefined ? undefined : parseRepoId('model', input.uses_model);
+    if (usesModel?.ok === false) {
+      throw ctx.fail('invalid_repo_id', `uses_model must be a model ID: ${usesModel.message}`);
+    }
+    const usesDataset =
+      input.uses_dataset === undefined ? undefined : parseRepoId('dataset', input.uses_dataset);
+    if (usesDataset?.ok === false) {
+      throw ctx.fail(
+        'invalid_repo_id',
+        `uses_dataset must be a dataset ID: ${usesDataset.message}`,
+      );
+    }
+
+    const search = {
+      query: input.query,
+      author: input.author,
+      sdk: input.sdk,
+      usesModel: usesModel?.value,
+      usesDataset: usesDataset?.value,
+      tags: input.tags,
+      sort: input.sort,
+    } satisfies Omit<SpaceSearch, 'hubCursor' | 'limit'>;
+    const appliedFilters = listFilters({
+      query: search.query,
+      author: search.author,
+      sdk: search.sdk,
+      uses_model: search.usesModel,
+      uses_dataset: search.usesDataset,
+      tags: search.tags,
+    });
+    ctx.enrich({ appliedFilters });
+
+    const cursors = hubCursor(TOOL, search);
+    const start = cursors.read(input.cursor);
+    if (!start.ok) throw ctx.fail('invalid_cursor', start.message);
+
+    const limit = applyCountLimit(input.limit, HUB_PAGE_CAP, TOOL);
+    const page = await getHubService().searchSpaces(
+      { ...search, limit: limit.applied, hubCursor: start.value },
+      ctx,
+    );
+    const notice = searchNotice({
+      noun: 'Spaces',
+      input,
+      appliedFilters,
+      limitNotice: limit.notice,
+      page,
+    });
+    if (notice) ctx.enrich.notice(notice);
+
+    return {
+      spaces: page.rows,
+      ...(page.hubCursor !== undefined && { next_cursor: cursors.write(page.hubCursor) }),
+    };
+  },
+
+  format: (result) => [
+    {
+      type: 'text',
+      text: joinBlocks(
+        fieldLine({ 'Spaces on this page': result.spaces.length }),
+        ...result.spaces.map((space) =>
+          joinLines(
+            `### ${escapeMarkdownInline(space.repo_id)}`,
+            fieldLine({ Title: space.title, Description: space.short_description }),
+            fieldLine({
+              SDK: space.sdk,
+              State: space.runtime_stage,
+              License: licenseField(space.licenses),
+            }),
+            fieldLine({ Models: space.models, Datasets: space.datasets }),
+            fieldLine(activityFields(space)),
+          ),
+        ),
+        nextPageLine(result.next_cursor),
+      ),
+    },
+  ],
+});

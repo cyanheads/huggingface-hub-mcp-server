@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "huggingface-hub-mcp-server",
   "version": "0.1.0",
-  "description": "Search Hugging Face models, datasets, and Spaces by task, library, or license; read repository metadata, file trees, and commit history via MCP. STDIO or Streamable HTTP.",
+  "description": "Search Hugging Face models, datasets, and Spaces by task, library, or license; read repository metadata, model and dataset cards, and files via MCP. STDIO or Streamable HTTP.",
   "author": {
     "name": "cyanheads"
   },
@@ -21,7 +21,9 @@
       "env": {
         "MCP_TRANSPORT_TYPE": "stdio",
         "MCP_AUTH_MODE": "none",
-        "NODE_ENV": "production"
+        "NODE_ENV": "production",
+        "HF_TOKEN": "${user_config.hf_token}",
+        "HFHUB_CLAMP_LIMITS": "${user_config.clamp_limits}"
       }
     }
   },
@@ -31,6 +33,22 @@
     }
   },
   "tools_generated": true,
-  "prompts_generated": true,
-  "user_config": {}
+  "prompts_generated": false,
+  "user_config": {
+    "hf_token": {
+      "type": "string",
+      "title": "Hugging Face token",
+      "description": "Optional. Hugging Face access token that raises the request quota for searches and record reads. It must be a fine-grained token with no permissions; any other token is ignored. Private repositories are never returned.",
+      "sensitive": true,
+      "required": false,
+      "default": ""
+    },
+    "clamp_limits": {
+      "type": "boolean",
+      "title": "Lower limits above the cap",
+      "description": "Lowers a limit above its cap to the cap, with a notice. Turn off to reject it instead.",
+      "required": false,
+      "default": true
+    }
+  }
 }

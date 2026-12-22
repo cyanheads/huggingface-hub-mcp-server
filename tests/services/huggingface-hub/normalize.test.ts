@@ -1,0 +1,821 @@
+/**
+ * @fileoverview Tests for turning Hub responses into rows and records, run through the response schemas as the service runs them. Expected values are written out from the field tables in docs/design.md.
+ * @module tests/services/huggingface-hub/normalize.test
+ */
+
+import { describe, expect, it } from 'vitest';
+import {
+  dropUndefined,
+  type RecordSource,
+  toDatasetRecord,
+  toDatasetRow,
+  toModelRecord,
+  toModelRow,
+  toRefRows,
+  toSecurityScan,
+  toSpaceRecord,
+  toSpaceRow,
+  toStringList,
+  toTreeEntry,
+} from '@/services/huggingface-hub/normalize.js';
+import {
+  DatasetRecordSchema,
+  DatasetSchema,
+  ModelRecordSchema,
+  ModelSchema,
+  RefsSchema,
+  SecurityScanSchema,
+  SpaceRecordSchema,
+  SpaceSchema,
+  TreeSchema,
+} from '@/services/huggingface-hub/schemas.js';
+import recordDataset from '../../fixtures/huggingface-hub/record-dataset.json' with {
+  type: 'json',
+};
+import recordDatasetNoCard from '../../fixtures/huggingface-hub/record-dataset-no-card.json' with {
+  type: 'json',
+};
+import recordModel from '../../fixtures/huggingface-hub/record-model.json' with { type: 'json' };
+import recordModelLicenseOther from '../../fixtures/huggingface-hub/record-model-license-other.json' with {
+  type: 'json',
+};
+import recordSpace from '../../fixtures/huggingface-hub/record-space.json' with { type: 'json' };
+import refs from '../../fixtures/huggingface-hub/refs.json' with { type: 'json' };
+import scanFlagged from '../../fixtures/huggingface-hub/scan-flagged.json' with { type: 'json' };
+import searchDatasets from '../../fixtures/huggingface-hub/search-datasets.json' with {
+  type: 'json',
+};
+import searchModels from '../../fixtures/huggingface-hub/search-models.json' with { type: 'json' };
+import searchSpaces from '../../fixtures/huggingface-hub/search-spaces.json' with { type: 'json' };
+import tree from '../../fixtures/huggingface-hub/tree.json' with { type: 'json' };
+import treeLastCommits from '../../fixtures/huggingface-hub/tree-last-commits.json' with {
+  type: 'json',
+};
+
+const modelRow = (repo: object) => toModelRow(ModelSchema.parse({ id: 'a/b', ...repo }));
+const datasetRow = (repo: object) => toDatasetRow(DatasetSchema.parse({ id: 'a/b', ...repo }));
+const spaceRow = (repo: object) => toSpaceRow(SpaceSchema.parse({ id: 'a/b', ...repo }));
+
+const SOURCE: RecordSource = { repo_id: 'a/b', hub_url: 'https://huggingface.co/a/b' };
+const modelRecord = (repo: object, source = SOURCE) =>
+  toModelRecord(ModelRecordSchema.parse({ id: 'a/b', ...repo }), source);
+const datasetRecord = (repo: object, source = SOURCE) =>
+  toDatasetRecord(DatasetRecordSchema.parse({ id: 'a/b', ...repo }), source);
+const spaceRecord = (repo: object, source = SOURCE) =>
+  toSpaceRecord(SpaceRecordSchema.parse({ id: 'a/b', ...repo }), source);
+
+describe('model rows', () => {
+  it('reads a page whose rows have different shapes', () => {
+    expect(searchModels.map(modelRow)).toStrictEqual([
+      {
+        repo_id: 'openai/whisper-large-v3-turbo',
+        task: 'automatic-speech-recognition',
+        library: 'transformers',
+        licenses: ['mit'],
+        gated: 'no',
+        parameter_count: 808_878_080,
+        base_model_relation: 'finetune',
+        base_models: ['openai/whisper-large-v3'],
+        downloads_30d: 4_463_707,
+        downloads_all_time: 134_095_229,
+        likes: 3_562,
+        trending_score: 17,
+        created_at: '2024-10-01T07:39:28.000Z',
+        last_modified: '2024-10-04T14:51:11.000Z',
+      },
+      {
+        repo_id: 'google/embeddinggemma-300m',
+        task: 'sentence-similarity',
+        library: 'sentence-transformers',
+        licenses: ['gemma'],
+        gated: 'manual',
+        parameter_count: 302_863_104,
+        downloads_30d: 1_500_350,
+        downloads_all_time: 24_076_211,
+        likes: 2_161,
+        trending_score: 4,
+        created_at: '2025-07-17T19:53:55.000Z',
+        last_modified: '2025-09-25T15:11:17.000Z',
+      },
+      {
+        repo_id: 'example-quantizer/Qwen3.8-27B-GGUF',
+        licenses: ['apache-2.0'],
+        gated: 'no',
+        base_model_relation: 'quantized',
+        base_models: ['Qwen/Qwen3.8-27B'],
+        downloads_30d: 8_680_281,
+        downloads_all_time: 37_468_977,
+        likes: 6_253,
+        trending_score: 26,
+        created_at: '2026-08-13T08:28:40.000Z',
+        last_modified: '2026-11-12T02:15:52.000Z',
+      },
+      {
+        repo_id: 'example-lab/InternVL2-1B',
+        task: 'image-text-to-text',
+        library: 'transformers',
+        licenses: ['mit'],
+        gated: 'no',
+        parameter_count: 938_158_976,
+        base_model_relation: 'merge',
+        base_models: ['example-lab/InternViT-300M-448px', 'Qwen/Qwen2-0.5B-Instruct'],
+        downloads_30d: 775_522,
+        downloads_all_time: 12_820_087,
+        likes: 84,
+        trending_score: 0,
+        created_at: '2024-07-08T05:28:49.000Z',
+        last_modified: '2025-03-25T05:55:15.000Z',
+      },
+      {
+        repo_id: 'example-org/document-models',
+        library: 'transformers',
+        licenses: ['cdla-permissive-2.0', 'apache-2.0'],
+        gated: 'no',
+        downloads_30d: 1_856_602,
+        downloads_all_time: 30_791_875,
+        likes: 229,
+        trending_score: 2,
+        created_at: '2024-07-02T12:26:11.000Z',
+        last_modified: '2025-12-03T10:16:37.000Z',
+      },
+      {
+        repo_id: 'openai/clip-vit-base-patch32',
+        task: 'zero-shot-image-classification',
+        library: 'transformers',
+        licenses: [],
+        gated: 'no',
+        downloads_30d: 14_963_179,
+        downloads_all_time: 737_560_525,
+        likes: 1_063,
+        trending_score: 2,
+        created_at: '2022-03-02T23:29:05.000Z',
+        last_modified: '2024-02-29T09:45:55.000Z',
+      },
+    ]);
+  });
+
+  it('leaves out what the Hub leaves out, and never reads it as zero or false', () => {
+    expect(modelRow({})).toStrictEqual({ repo_id: 'a/b', licenses: [] });
+  });
+
+  it('keeps a zero the Hub sends', () => {
+    expect(modelRow({ likes: 0, downloads: 0, downloadsAllTime: 0, trendingScore: 0 })).toEqual({
+      repo_id: 'a/b',
+      licenses: [],
+      likes: 0,
+      downloads_30d: 0,
+      downloads_all_time: 0,
+      trending_score: 0,
+    });
+  });
+
+  it('gives no parameter count for safetensors without a total', () => {
+    expect(modelRow({ safetensors: { parameters: { F32: 5 } } })).not.toHaveProperty(
+      'parameter_count',
+    );
+  });
+
+  it('reads licenses from tags that start with license:, whole value included', () => {
+    const tags = ['mit', 'license:other', 'sublicense:x', 'license:a:b', 'LICENSE:mit'];
+    expect(modelRow({ tags }).licenses).toEqual(['other', 'a:b']);
+  });
+});
+
+describe('dataset rows', () => {
+  it('reads a page whose rows have different shapes', () => {
+    expect(searchDatasets.map(datasetRow)).toStrictEqual([
+      {
+        repo_id: 'example-org/multitask-questions',
+        description:
+          'Dataset Card for Multitask Questions Dataset Summary Measuring language understanding across subjects by Jordan Example and Riley Sample. This is a massive multitask test consisting of multiple-choice questions from various branches of knowledge. This covers 57… See the full description on the dataset page: https://huggingface.co/datasets/example-org/multitask-questions.',
+        tasks: ['question-answering'],
+        licenses: ['mit'],
+        size_category: '100K<n<1M',
+        main_branch_bytes: 270_035_224,
+        modalities: ['text'],
+        formats: ['parquet'],
+        languages: ['en'],
+        gated: 'no',
+        downloads_30d: 1_157_376,
+        downloads_all_time: 46_179_574,
+        likes: 812,
+        trending_score: 3,
+        created_at: '2022-03-02T23:29:22.000Z',
+        last_modified: '2024-03-08T20:36:26.000Z',
+      },
+      {
+        repo_id: 'Salesforce/wikitext',
+        description:
+          'Dataset Card for "wikitext" The WikiText language modeling dataset is a collection of over 100 million tokens extracted from the set of verified Good and Featured articles on Wikipedia.',
+        tasks: ['text-generation', 'fill-mask'],
+        licenses: ['cc-by-sa-3.0', 'gfdl'],
+        size_category: '1M<n<10M',
+        main_branch_bytes: 643_690_517,
+        modalities: ['text'],
+        formats: ['parquet'],
+        languages: ['en'],
+        gated: 'no',
+        downloads_30d: 4_398_134,
+        downloads_all_time: 47_275_509,
+        likes: 893,
+        trending_score: 5,
+        created_at: '2022-03-02T23:29:22.000Z',
+        last_modified: '2024-01-04T16:49:18.000Z',
+      },
+      {
+        repo_id: 'example-lab/egocentric-video-100k',
+        description:
+          'Egocentric Video 100K 🔴 RELEASE 3 IS LIVE: +10,000H ADDED. A dataset of first-person video of skilled manual work.',
+        tasks: ['robotics', 'video-classification'],
+        licenses: ['cc-by-4.0'],
+        size_category: '1B<n<10B',
+        main_branch_bytes: 121_990_961_747_235,
+        modalities: ['tabular', 'text', 'timeseries', 'video'],
+        formats: ['parquet'],
+        languages: ['en', 'hi'],
+        gated: 'auto',
+        downloads_30d: 964_236,
+        downloads_all_time: 1_242_973,
+        likes: 136,
+        trending_score: 6,
+        created_at: '2026-11-12T17:23:17.000Z',
+        last_modified: '2026-12-10T18:14:41.000Z',
+      },
+      {
+        repo_id: 'example-user/sensor-logs',
+        tasks: [],
+        licenses: [],
+        main_branch_bytes: 132_449_411_194,
+        modalities: [],
+        formats: [],
+        languages: [],
+        gated: 'manual',
+        downloads_30d: 89_085,
+        downloads_all_time: 89_915,
+        likes: 1,
+        trending_score: 0,
+        created_at: '2026-10-19T19:50:17.000Z',
+        last_modified: '2026-12-21T07:40:01.000Z',
+      },
+    ]);
+  });
+
+  it('gives empty lists and nothing else for a dataset the Hub says nothing about', () => {
+    expect(datasetRow({})).toStrictEqual({
+      repo_id: 'a/b',
+      licenses: [],
+      tasks: [],
+      modalities: [],
+      formats: [],
+      languages: [],
+    });
+  });
+
+  it.each(['', '\n\t\n'])('leaves out the blank description %j', (description) => {
+    expect(datasetRow({ description })).not.toHaveProperty('description');
+  });
+
+  it('gives every language, however many there are', () => {
+    const codes = Array.from({ length: 1_813 }, (_, i) => `l${i}`);
+    const row = datasetRow({ tags: codes.map((code) => `language:${code}`) });
+    expect(row.languages).toEqual(codes);
+  });
+});
+
+describe('Space rows', () => {
+  it('reads a page whose rows have different shapes', () => {
+    expect(searchSpaces.map(spaceRow)).toStrictEqual([
+      {
+        repo_id: 'example-user/site-builder',
+        title: 'Site Builder v4',
+        short_description: 'Generate any application by describing it',
+        sdk: 'docker',
+        runtime_stage: 'RUNNING',
+        licenses: ['mit'],
+        models: ['deepseek-ai/DeepSeek-V3.2', 'Qwen/Qwen3-Coder-30B-A3B-Instruct'],
+        datasets: [],
+        likes: 16_550,
+        trending_score: 0,
+        created_at: '2025-03-26T19:26:05.000Z',
+        last_modified: '2026-02-06T12:47:43.000Z',
+      },
+      {
+        repo_id: 'example-org/drawing-demo',
+        title: 'DRAW·E mini',
+        sdk: 'static',
+        runtime_stage: 'RUNNING',
+        licenses: ['apache-2.0'],
+        models: ['example-org/drawing-model'],
+        datasets: [],
+        likes: 5_760,
+        trending_score: 0,
+        created_at: '2022-04-07T00:55:48.000Z',
+        last_modified: '2025-08-15T17:58:41.000Z',
+      },
+      {
+        repo_id: 'example-lab/computer-agent',
+        title: 'Computer Agent',
+        sdk: 'gradio',
+        runtime_stage: 'PAUSED',
+        licenses: [],
+        models: ['Qwen/Qwen2.5-VL-72B-Instruct'],
+        datasets: ['example-user/screenshots', 'example-lab/computer-agent-logs'],
+        likes: 983,
+        trending_score: 0,
+        created_at: '2025-03-27T16:54:19.000Z',
+        last_modified: '2025-11-17T11:52:34.000Z',
+      },
+    ]);
+  });
+
+  it.each([
+    ['no card', undefined],
+    ['a null card', null],
+    ['a card that is text', 'title: Demo'],
+    ['a card that is a list', ['title']],
+    ['an empty card', {}],
+  ])('gives empty lists and nothing else for a Space with %s', (_case, cardData) => {
+    expect(spaceRow({ cardData })).toStrictEqual({
+      repo_id: 'a/b',
+      licenses: [],
+      models: [],
+      datasets: [],
+    });
+  });
+
+  it('reads the license from the card, as text or as a list, and never from tags', () => {
+    expect(spaceRow({ cardData: { license: 'mit' } }).licenses).toEqual(['mit']);
+    expect(spaceRow({ cardData: { license: ['mit', 'other'] } }).licenses).toEqual([
+      'mit',
+      'other',
+    ]);
+    expect(spaceRow({ tags: ['license:mit'], cardData: {} }).licenses).toEqual([]);
+  });
+
+  it('leaves out a title that is not text', () => {
+    expect(spaceRow({ cardData: { title: null } })).not.toHaveProperty('title');
+  });
+});
+
+describe('model records', () => {
+  it('reads a gated model', () => {
+    const source: RecordSource = {
+      repo_id: 'meta-llama/Llama-3.1-8B-Instruct',
+      requested_id: 'meta-llama/llama-3.1-8b-instruct',
+      hub_url: 'https://huggingface.co/meta-llama/Llama-3.1-8B-Instruct',
+    };
+    expect(modelRecord(recordModel, source)).toStrictEqual({
+      repo_type: 'model',
+      repo_id: 'meta-llama/Llama-3.1-8B-Instruct',
+      requested_id: 'meta-llama/llama-3.1-8b-instruct',
+      hub_url: 'https://huggingface.co/meta-llama/Llama-3.1-8B-Instruct',
+      commit: '0e9e39f249a16976918f6564b8830bc894c89659',
+      created_at: '2024-07-18T08:56:00.000Z',
+      last_modified: '2024-09-25T17:00:57.000Z',
+      disabled: false,
+      gated: 'manual',
+      licenses: ['llama3.1'],
+      likes: 8_490,
+      trending_score: 41,
+      downloads_30d: 3_433_388,
+      downloads_all_time: 198_781_986,
+      stored_bytes_all_revisions: 32_123_357_950,
+      tags: recordModel.tags,
+      languages: ['en', 'de', 'th'],
+      arxiv_ids: ['2204.05149'],
+      dois: ['10.57967/hf/0002'],
+      unlisted_card_keys: [
+        'extra_gated_prompt',
+        'extra_gated_fields',
+        'extra_gated_button_content',
+      ],
+      task: 'text-generation',
+      library: 'transformers',
+      parameter_count: 8_030_261_312,
+      parameters_by_dtype: [
+        { dtype: 'BF16', count: 8_030_261_248 },
+        { dtype: 'I64', count: 64 },
+      ],
+      safetensors_bytes: 16_060_580_326,
+      base_model_relation: 'finetune',
+      base_models: ['meta-llama/Llama-3.1-8B'],
+      training_datasets: ['example-org/instruction-pairs'],
+      derived_model_counts: [
+        { relation: 'adapter', count: 3_177 },
+        { relation: 'merge', count: 106 },
+        { relation: 'quantized', count: 1_026 },
+        { relation: 'drafter', count: 0 },
+        { relation: 'finetune', count: 3_325 },
+      ],
+    });
+  });
+
+  it('gives the name and link of a license declared as other', () => {
+    const record = modelRecord(recordModelLicenseOther);
+    expect(record).toMatchObject({
+      licenses: ['other'],
+      license_name: 'minimax-h3-community-license-agreement',
+      license_link: 'https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE',
+      library: 'diffusion-single-file',
+      languages: [],
+      training_datasets: [],
+      unlisted_card_keys: [],
+    });
+    for (const absent of ['task', 'parameter_count', 'parameters_by_dtype', 'safetensors_bytes']) {
+      expect(record).not.toHaveProperty(absent);
+    }
+  });
+
+  it('gives empty lists and nothing else for a model the Hub says nothing about', () => {
+    expect(modelRecord({})).toStrictEqual({
+      repo_type: 'model',
+      repo_id: 'a/b',
+      hub_url: 'https://huggingface.co/a/b',
+      licenses: [],
+      tags: [],
+      languages: [],
+      arxiv_ids: [],
+      dois: [],
+      unlisted_card_keys: [],
+      training_datasets: [],
+    });
+  });
+
+  it('counts parameters from safetensors, else from GGUF', () => {
+    const gguf = { total: 8_030_261_312, architecture: 'llama', context_length: 131_072 };
+    expect(modelRecord({ gguf }).parameter_count).toBe(8_030_261_312);
+    expect(modelRecord({ gguf, safetensors: { total: 5 } }).parameter_count).toBe(5);
+    expect(modelRecord({ gguf, safetensors: { totalFileSize: 9 } }).parameter_count).toBe(
+      8_030_261_312,
+    );
+  });
+
+  it('keeps the GGUF architecture and context length, and drops the rest of the block', () => {
+    expect(
+      modelRecord({
+        gguf: {
+          total: 8_030_261_312,
+          architecture: 'llama',
+          context_length: 131_072,
+          totalFileSize: 32_128_885_888,
+          chat_template: '{{ messages }}',
+        },
+      }).gguf,
+    ).toStrictEqual({ architecture: 'llama', context_length: 131_072 });
+    expect(modelRecord({ gguf: { architecture: 'whisper', total: 7 } }).gguf).toStrictEqual({
+      architecture: 'whisper',
+    });
+    expect(modelRecord({ gguf: { total: 7 } })).not.toHaveProperty('gguf');
+  });
+
+  it.each([
+    ['text', 'en', ['en']],
+    ['a list', ['en', 'ja'], ['en', 'ja']],
+    ['a list with an unquoted no, which YAML reads as false', ['en', false], ['en']],
+    ['only an unquoted no', false, []],
+    ['a list with null and a number', [null, 'en', 7], ['en']],
+  ])('reads card languages given as %s', (_case, language, languages) => {
+    expect(modelRecord({ cardData: { language } }).languages).toEqual(languages);
+  });
+});
+
+describe('dataset records', () => {
+  it('reads a dataset with a card', () => {
+    const source: RecordSource = {
+      repo_id: 'example-user/reading-questions',
+      hub_url: 'https://huggingface.co/datasets/example-user/reading-questions',
+    };
+    expect(datasetRecord(recordDataset, source)).toStrictEqual({
+      repo_type: 'dataset',
+      repo_id: 'example-user/reading-questions',
+      hub_url: 'https://huggingface.co/datasets/example-user/reading-questions',
+      commit: '0000000000000000000000000000000000000041',
+      created_at: '2022-03-02T23:29:22.000Z',
+      last_modified: '2024-03-04T13:55:27.000Z',
+      disabled: false,
+      gated: 'no',
+      licenses: ['cc-by-sa-4.0'],
+      likes: 302,
+      trending_score: 0,
+      downloads_30d: 91_847,
+      downloads_all_time: 34_886_484,
+      stored_bytes_all_revisions: 17_738_055,
+      tags: recordDataset.tags,
+      languages: ['en'],
+      arxiv_ids: ['1806.03822', '1606.05250'],
+      dois: [],
+      unlisted_card_keys: ['paperswithcode_id', 'dataset_info', 'configs'],
+      pretty_name: 'Reading Questions 2.0',
+      description:
+        'Dataset Card for Reading Questions 2.0 Dataset Summary A reading comprehension dataset, consisting of questions posed by crowdworkers on a set of Wikipedia articles.',
+      tasks: ['question-answering'],
+      subtasks: ['open-domain-qa', 'extractive-qa'],
+      modalities: ['text'],
+      formats: ['parquet'],
+      size_category: '100K<n<1M',
+      main_branch_bytes: 17_730_583,
+    });
+  });
+
+  it('reads a dataset without a card', () => {
+    expect(datasetRecord(recordDatasetNoCard)).toStrictEqual({
+      repo_type: 'dataset',
+      repo_id: 'a/b',
+      hub_url: 'https://huggingface.co/a/b',
+      commit: '0000000000000000000000000000000000000042',
+      created_at: '2026-11-11T08:21:30.000Z',
+      last_modified: '2026-11-11T08:42:55.000Z',
+      disabled: false,
+      gated: 'no',
+      licenses: [],
+      likes: 6,
+      trending_score: 1,
+      downloads_30d: 3_820_976,
+      downloads_all_time: 6_515_550,
+      stored_bytes_all_revisions: 2_481_933_836,
+      tags: ['region:us'],
+      languages: [],
+      arxiv_ids: [],
+      dois: [],
+      unlisted_card_keys: [],
+      tasks: [],
+      subtasks: [],
+      modalities: [],
+      formats: [],
+      main_branch_bytes: 2_481_936_515,
+    });
+  });
+
+  it('takes languages from the tags, else from the card', () => {
+    const cardData = { language: ['fr'] };
+    expect(datasetRecord({ tags: ['language:en'], cardData }).languages).toEqual(['en']);
+    expect(datasetRecord({ tags: ['region:us'], cardData }).languages).toEqual(['fr']);
+  });
+});
+
+describe('Space records', () => {
+  it('reads a running Space', () => {
+    const source: RecordSource = {
+      repo_id: 'example-user/speech-demo',
+      hub_url: 'https://huggingface.co/spaces/example-user/speech-demo',
+    };
+    expect(spaceRecord(recordSpace, source)).toStrictEqual({
+      repo_type: 'space',
+      repo_id: 'example-user/speech-demo',
+      hub_url: 'https://huggingface.co/spaces/example-user/speech-demo',
+      commit: '0000000000000000000000000000000000000051',
+      created_at: '2024-11-02T08:32:25.000Z',
+      last_modified: '2025-04-09T20:21:52.000Z',
+      disabled: false,
+      licenses: ['apache-2.0'],
+      likes: 3_609,
+      trending_score: 5,
+      stored_bytes_all_revisions: 5_453_930,
+      tags: ['gradio', 'mcp-server', 'region:us'],
+      arxiv_ids: [],
+      dois: [],
+      unlisted_card_keys: ['emoji', 'colorFrom', 'colorTo', 'pinned', 'disable_embedding'],
+      title: 'Speech Demo',
+      short_description: 'Upgraded to v1.0!',
+      sdk: 'gradio',
+      runtime_stage: 'RUNNING',
+      sdk_version: '5.24.0',
+      app_file: 'app.py',
+      // The hardware asked for, not the hardware it runs on now.
+      hardware: 'zero-a10g',
+      app_url: 'https://example-user-speech-demo.hf.space',
+      models: ['example-user/speech-82M'],
+      datasets: [],
+    });
+  });
+
+  it('takes the first of several domains as the app address', () => {
+    expect(spaceRecord(searchSpaces[0] ?? {}).app_url).toBe(
+      'https://example-user-space-generator.hf.space',
+    );
+  });
+
+  it('has no address or hardware for a static Space', () => {
+    const record = spaceRecord(searchSpaces[1] ?? {});
+    expect(record).not.toHaveProperty('app_url');
+    expect(record).not.toHaveProperty('hardware');
+  });
+
+  it('gives the requested hardware of a paused Space', () => {
+    expect(spaceRecord(searchSpaces[2] ?? {}).hardware).toBe('cpu-upgrade');
+  });
+
+  it('has no address when the domain list is empty', () => {
+    expect(spaceRecord({ runtime: { stage: 'RUNNING', domains: [] } })).not.toHaveProperty(
+      'app_url',
+    );
+  });
+
+  it('gives the fields of a Space only', () => {
+    const record = spaceRecord({ gated: false, downloads: 5 });
+    for (const absent of ['gated', 'downloads_30d', 'languages', 'tasks', 'training_datasets']) {
+      expect(record).not.toHaveProperty(absent);
+    }
+  });
+});
+
+describe('unlisted_card_keys', () => {
+  it('names a key whose value the record leaves out because it is not text', () => {
+    const keysOf = (record: { unlisted_card_keys: string[] }) => record.unlisted_card_keys;
+    expect({
+      license_link: keysOf(modelRecord({ cardData: { license_link: ['LICENSE', 'NOTICE'] } })),
+      pretty_name: keysOf(datasetRecord({ cardData: { pretty_name: 2048 } })),
+      title: keysOf(spaceRecord({ cardData: { title: 2048 } })),
+    }).toEqual({
+      license_link: ['license_link'],
+      pretty_name: ['pretty_name'],
+      title: ['title'],
+    });
+  });
+
+  it('names keys that match a built-in property, and reads no value from one', () => {
+    const cardData = JSON.parse(
+      '{"constructor": "x", "toString": "y", "__proto__": {"license": "z"}}',
+    );
+    const record = spaceRecord({ cardData });
+    expect(record.unlisted_card_keys).toEqual(['constructor', 'toString', '__proto__']);
+    expect(record.licenses).toEqual([]);
+  });
+
+  it('leaves out a key whose value is a field or a tag of the record, whatever its type', () => {
+    const cardData = { base_model: 'a/base', task_categories: ['robotics'], app_file: 'app.py' };
+    const model = modelRecord({ cardData, tags: ['base_model:a/base'] });
+    const dataset = datasetRecord({ cardData, tags: ['task_categories:robotics'] });
+    expect(model.unlisted_card_keys).toEqual(['task_categories', 'app_file']);
+    expect(dataset.unlisted_card_keys).toEqual(['base_model', 'app_file']);
+    expect(spaceRecord({ cardData }).unlisted_card_keys).toEqual(['base_model', 'task_categories']);
+  });
+});
+
+describe('toStringList', () => {
+  it.each([
+    ['text', 'mit', ['mit']],
+    ['a list', ['mit', 'other'], ['mit', 'other']],
+    ['a list with elements that are not text', ['mit', false, 7, null, { a: 1 }, ['x']], ['mit']],
+    ['false', false, []],
+    ['a number', 7, []],
+    ['null', null, []],
+    ['nothing', undefined, []],
+    ['an object', { mit: true }, []],
+    ['an empty list', [], []],
+  ])('reads %s', (_case, value, expected) => {
+    expect(toStringList(value)).toEqual(expected);
+  });
+});
+
+describe('dropUndefined', () => {
+  it('drops only keys that hold undefined', () => {
+    const value = { a: undefined, b: null, c: 0, d: false, e: '', f: [] };
+    expect(dropUndefined(value)).toStrictEqual({ b: null, c: 0, d: false, e: '', f: [] });
+  });
+});
+
+describe('toSecurityScan', () => {
+  const read = (scan: unknown) => toSecurityScan(SecurityScanSchema.parse(scan));
+
+  it('lists flagged files with the level the Hub gives', () => {
+    expect(read(scanFlagged)).toStrictEqual({
+      scan_complete: true,
+      flagged_files: [{ path: 'pytorch_model.bin', level: 'unsafe' }],
+    });
+  });
+
+  it('keeps an unfinished scan apart from a clean one', () => {
+    expect(read({ scansDone: false, filesWithIssues: [] })).toStrictEqual({
+      scan_complete: false,
+      flagged_files: [],
+    });
+  });
+});
+
+describe('toTreeEntry', () => {
+  it('reads files and folders, with a hash on LFS files and no size on folders', () => {
+    expect(TreeSchema.parse(tree).map(toTreeEntry)).toStrictEqual([
+      { path: 'scheduler', type: 'directory' },
+      { path: 'unet', type: 'directory' },
+      { path: '.gitattributes', type: 'file', size_bytes: 1_562 },
+      { path: 'LICENSE.md', type: 'file', size_bytes: 14_109 },
+      { path: 'pipeline.png', type: 'file', size_bytes: 80_188 },
+      {
+        path: 'unet/diffusion_model.safetensors',
+        type: 'file',
+        size_bytes: 6_938_078_334,
+        sha256: '31e35c80fc4829d14f90153f4c74cd59c90b779f6afe05a74cd6120b893f7e5b',
+      },
+    ]);
+  });
+
+  it('leaves out the hash the Hub masks with asterisks on a gated repository', () => {
+    const masked = TreeSchema.parse([
+      {
+        type: 'file',
+        oid: 'c7ba9b6b0b1fbd8a1b8b1f4c0b2f3a1d6e5f4a3b',
+        size: 4_976_698_672,
+        path: 'model-00001-of-00004.safetensors',
+        lfs: { oid: '*'.repeat(64), size: 4_976_698_672, pointerSize: 135 },
+      },
+    ]);
+    expect(masked.map(toTreeEntry)).toStrictEqual([
+      { path: 'model-00001-of-00004.safetensors', type: 'file', size_bytes: 4_976_698_672 },
+    ]);
+  });
+
+  it('reads the last commit of each entry', () => {
+    expect(TreeSchema.parse(treeLastCommits).map(toTreeEntry)).toStrictEqual([
+      {
+        path: 'original',
+        type: 'directory',
+        last_commit: {
+          commit: 'a188f8abd1fd5ee2e60fc5a812a8655217c84133',
+          title: 'Upload original/tokenizer.model with huggingface_hub',
+          date: '2024-07-22T08:08:00.000Z',
+        },
+      },
+      {
+        path: 'README.md',
+        type: 'file',
+        size_bytes: 21_196,
+        last_commit: {
+          commit: '41f01f3fe87f28c78e2fbf8b568835947dd65ed9',
+          title: 'Update README.md (#18)',
+          date: '2024-10-04T14:51:11.000Z',
+        },
+      },
+      {
+        path: 'model.safetensors',
+        type: 'file',
+        size_bytes: 1_617_824_864,
+        sha256: '542566a422ae4f3fd23f1ba11add198fca01bbf82e66e6a2857b3f608b1eb9d1',
+        last_commit: {
+          commit: '57d207fdeb9f44fffde0a0fd30f2cd792df93de5',
+          title: 'Upload WhisperForConditionalGeneration',
+          date: '2024-10-01T08:00:34.000Z',
+        },
+      },
+    ]);
+  });
+
+  it('keeps the size of an empty file and leaves out one the Hub does not send', () => {
+    const [empty, unknown] = TreeSchema.parse([
+      { type: 'file', path: 'empty', size: 0 },
+      { type: 'file', path: 'unknown' },
+    ]).map(toTreeEntry);
+    expect(empty).toStrictEqual({ path: 'empty', type: 'file', size_bytes: 0 });
+    expect(unknown).toStrictEqual({ path: 'unknown', type: 'file' });
+  });
+});
+
+describe('toRefRows', () => {
+  const read = (value: unknown) => toRefRows(RefsSchema.parse(value));
+
+  it('gives branches, then tags, then conversions, each in Hub order, and no pull requests', () => {
+    expect(read(refs)).toStrictEqual([
+      {
+        kind: 'branch',
+        name: 'main',
+        revision: 'main',
+        commit: '9bb295ddab0e05d785b879661af7260fed5140fc',
+      },
+      {
+        kind: 'branch',
+        name: 'v1.4.0',
+        revision: 'v1.4.0',
+        commit: '9bb295ddab0e05d785b879661af7260fed5140fc',
+      },
+      {
+        kind: 'branch',
+        name: 'all_domains',
+        revision: 'all_domains',
+        commit: '92cebbbeb6fc3380542237685e65e865e20fb0cc',
+      },
+      {
+        kind: 'tag',
+        name: 'v1.0',
+        revision: 'v1.0',
+        commit: '042ac03070484d97ab32e6899e1c2b571b2e9c38',
+      },
+      {
+        kind: 'tag',
+        name: 'release/2024-05',
+        revision: 'release/2024-05',
+        commit: 'a181cbce2235822aadc22d8d5851e15525dde59e',
+      },
+      {
+        kind: 'convert',
+        name: 'parquet',
+        revision: 'refs/convert/parquet',
+        commit: 'd444460ff46a21b96ed31d03254d032d8fd2ce7c',
+      },
+    ]);
+  });
+
+  it('gives nothing for a repository without refs', () => {
+    expect(read({})).toEqual([]);
+    expect(read({ branches: [], tags: null, converts: [] })).toEqual([]);
+  });
+});

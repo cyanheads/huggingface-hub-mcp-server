@@ -1,0 +1,1082 @@
+/**
+ * @fileoverview Tests for hfhub_get_repo, run from arguments to both result surfaces against a scripted Hub.
+ * @module tests/tools/get-repo.tool.test
+ */
+
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import errors from '../fixtures/huggingface-hub/errors.json' with { type: 'json' };
+import recordDataset from '../fixtures/huggingface-hub/record-dataset.json' with { type: 'json' };
+import recordNoCard from '../fixtures/huggingface-hub/record-dataset-no-card.json' with {
+  type: 'json',
+};
+import recordModel from '../fixtures/huggingface-hub/record-model.json' with { type: 'json' };
+import recordGguf from '../fixtures/huggingface-hub/record-model-gguf.json' with { type: 'json' };
+import recordOtherLicense from '../fixtures/huggingface-hub/record-model-license-other.json' with {
+  type: 'json',
+};
+import recordSpace from '../fixtures/huggingface-hub/record-space.json' with { type: 'json' };
+import scanFlagged from '../fixtures/huggingface-hub/scan-flagged.json' with { type: 'json' };
+import {
+  advertisedInput,
+  callTool,
+  type Data,
+  expectFailure,
+  failTool,
+  HOSTILE_LINE,
+  HOSTILE_TEXT,
+  json,
+  quotaSpent,
+  readMarkdown,
+  type ShownFields,
+  shownAs,
+  useHub,
+} from '../helpers/tool-harness.js';
+
+const REPO = 'example-org/example';
+const PATH = `/api/models/${REPO}`;
+const ARGS = { repo_type: 'model', repo_id: REPO };
+
+const hub = useHub();
+const { getRepo } = await hub.load(() => import('@/mcp-server/tools/definitions/get-repo.tool.js'));
+
+/** Recovery texts, word for word from docs/design.md. */
+const RECOVERY = {
+  invalid_repo_id:
+    'Pass repo_id as namespace/name, exactly as hfhub_search_models, hfhub_search_datasets, or hfhub_search_spaces returns it, with the matching repo_type.',
+  repo_not_found:
+    'Check repo_type and the spelling, or find the repository with hfhub_search_models, hfhub_search_datasets, or hfhub_search_spaces. Private repositories are never returned.',
+  repo_disabled:
+    'Hugging Face has disabled this repository. Choose another with hfhub_search_models, hfhub_search_datasets, or hfhub_search_spaces.',
+  rate_limited:
+    'Wait the number of seconds in retryAfter, then call hfhub_get_repo again with the same arguments.',
+} as const;
+
+const failureOf = (reason: keyof typeof RECOVERY, code: number) => ({
+  code,
+  reason,
+  recovery: RECOVERY[reason],
+});
+
+/** Notices, word for word from docs/design.md. */
+const NO_LICENSE =
+  'The author declared no license. The README may state terms in prose: read it with hfhub_read_card.';
+const OTHER_LICENSE =
+  'The license is "other": the terms are the author\'s own. See license_name and license_link, and read a license file in this repository with hfhub_read_file.';
+const GATED =
+  'This repository is gated. Its metadata, README, and file list are readable here; its other files and its branches and tags are not, and need approval on huggingface.co.';
+const SCAN_FAILED = 'The security scan could not be read. Call hfhub_get_repo again to retry.';
+
+/** The label of each output field, under the group of `content[]` that shows it. */
+const GROUPS: Record<string, Record<string, string>> = {
+  top: {
+    repo_type: 'Type',
+    requested_id: 'Requested as',
+    commit: 'Commit',
+    hub_url: 'Hub page',
+    title: 'Title',
+    short_description: 'Summary',
+    pretty_name: 'Name',
+  },
+  'License and access': {
+    licenses: 'License',
+    license_name: 'License name',
+    license_link: 'License link',
+    gated: 'Gated',
+    disabled: 'Disabled',
+  },
+  'Size and use': {
+    parameter_count: 'Parameters',
+    parameters_by_dtype: 'Parameters by dtype',
+    safetensors_bytes: 'Safetensors size',
+    size_category: 'Rows',
+    main_branch_bytes: 'Main branch size',
+    stored_bytes_all_revisions: 'Stored across all revisions',
+    downloads_30d: 'Downloads (30 days)',
+    downloads_all_time: 'Downloads (all time)',
+    likes: 'Likes',
+    trending_score: 'Trending score',
+    created_at: 'Created',
+    last_modified: 'Modified',
+  },
+  'Lineage and structure': {
+    task: 'Task',
+    library: 'Library',
+    gguf_architecture: 'GGUF architecture',
+    gguf_context_length: 'GGUF context length',
+    tasks: 'Tasks',
+    subtasks: 'Subtasks',
+    modalities: 'Modalities',
+    formats: 'Formats',
+    sdk: 'SDK',
+    sdk_version: 'SDK version',
+    app_file: 'Entry file',
+    runtime_stage: 'State',
+    hardware: 'Hardware',
+    app_url: 'App',
+    base_model_relation: 'Base model relation',
+    base_models: 'Base models',
+    training_datasets: 'Training datasets',
+    derived_model_counts: 'Derived models',
+    models: 'Models',
+    datasets: 'Datasets',
+    languages: 'Languages',
+    arxiv_ids: 'arXiv IDs',
+    dois: 'DOIs',
+  },
+  Tags: { tags: 'Tags', unlisted_card_keys: 'Card keys not shown' },
+};
+
+interface ShownRecord {
+  description?: string | undefined;
+  /** Fields under each heading, those above the first one as `top`. */
+  groups: Record<string, ShownFields>;
+  notice?: string | undefined;
+  repo_id: string;
+  scan?: { fields: ShownFields; files: ShownFields[] } | undefined;
+}
+
+/** What `content[]` must show for a record: every field it has, and no other. */
+function shown(data: Data<typeof getRepo>): ShownRecord {
+  const { description, gguf, notice, repo_id, security_scan, ...rest } = data;
+  const { derived_model_counts, license_link, parameters_by_dtype, stored_bytes_all_revisions } =
+    rest;
+  const flat: Record<string, unknown> = {
+    ...rest,
+    ...(gguf && {
+      ...('architecture' in gguf && { gguf_architecture: gguf.architecture }),
+      ...('context_length' in gguf && { gguf_context_length: gguf.context_length }),
+    }),
+    ...(parameters_by_dtype && {
+      parameters_by_dtype: parameters_by_dtype.map(({ count, dtype }) => `${dtype} ${count}`),
+    }),
+    ...(derived_model_counts && {
+      derived_model_counts: derived_model_counts.map(
+        ({ count, relation }) => `${relation} ${count}`,
+      ),
+    }),
+    ...(stored_bytes_all_revisions !== undefined && {
+      stored_bytes_all_revisions: `${stored_bytes_all_revisions} bytes`,
+    }),
+    // Only a web address is a link; anything else is text.
+    ...(license_link &&
+      !license_link.startsWith('https://') && { license_link: `license (${license_link})` }),
+  };
+  const groups: Record<string, ShownFields> = {};
+  for (const [title, labels] of Object.entries(GROUPS)) {
+    const fields = Object.entries(flat).filter(([key]) => key in labels);
+    for (const [key] of fields) delete flat[key];
+    if (fields.length > 0) groups[title] = shownAs(Object.fromEntries(fields), labels);
+  }
+  expect(Object.keys(flat), 'output fields without a label').toEqual([]);
+  return {
+    description,
+    groups,
+    notice,
+    repo_id,
+    scan: security_scan && {
+      fields: {
+        'Scan complete': String(security_scan.scan_complete),
+        'Flagged files': String(security_scan.flagged_files.length),
+      },
+      files: security_scan.flagged_files.map(({ level, path }) => ({ Path: path, Level: level })),
+    },
+  };
+}
+
+/** Reads the `content[]` of a record. */
+function readContent([result = '', trailer = '']: readonly string[]): ShownRecord {
+  const [title, ...lines] = readMarkdown(result);
+  if (title?.kind !== 'heading') throw new Error('content[] does not open with the ID.');
+  const record: ShownRecord = { repo_id: title.text, groups: {} };
+  let current: ShownFields = {};
+  record.groups.top = current;
+  for (const { fields, kind, text } of lines) {
+    if (kind === 'heading') {
+      current = {};
+      if (text === 'Security scan') record.scan = { fields: current, files: [] };
+      else record.groups[text] = current;
+    } else if (kind === 'item') record.scan?.files.push(fields);
+    else if (Object.keys(fields).length > 0) Object.assign(current, fields);
+    else record.description = text;
+  }
+  const quoted = trailer.match(/^> .*$/gm);
+  if (quoted) record.notice = quoted.map((line) => line.slice(2)).join('\n');
+  return record;
+}
+
+/** Reads a repository, and checks that both surfaces hold the same values. */
+async function read(args: Record<string, unknown> = ARGS) {
+  const { blocks, data } = await callTool(getRepo, args);
+  const content = readContent(blocks);
+  expect(content).toEqual(shown(data));
+  return { blocks, content, data };
+}
+
+/** Reads the record of one repository, given the Hub's answer. */
+async function readRecord(record: object, repo_type = 'model') {
+  hub.answer(`/api/${repo_type}s/${REPO}`, json(record));
+  return await read({ repo_type, repo_id: REPO });
+}
+
+const movedTo = (location: string) => new Response(null, { status: 307, headers: { location } });
+const paths = () => hub.requests().map(({ pathname }) => pathname);
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe('definition', () => {
+  it('has the name, title, description, and hints of the design', () => {
+    expect(getRepo).toMatchObject({
+      name: 'hfhub_get_repo',
+      title: 'Get Hub repository',
+      description:
+        "Read one public model, dataset, or Space on the Hugging Face Hub: declared license and its link, gating, current commit, size, downloads, likes, papers, languages, and every tag. Models add task, library, parameter counts, base models, training datasets, and counts of derived models. Datasets add tasks, row-count bucket, modalities, and formats. Spaces add SDK and version, entry file, hardware, running state, app URL, and linked models and datasets. Set security_scan to true to include files the Hub's malware and pickle scanners flagged. An old or re-cased ID resolves to the current one. Read the README with hfhub_read_card, a license or configuration file with hfhub_read_file, and list files with hfhub_list_files.",
+      annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
+    });
+  });
+
+  it('declares each reason of the design, and no other', () => {
+    expect(
+      Object.fromEntries(getRepo.errors?.map((entry) => [entry.reason, entry.recovery]) ?? []),
+    ).toEqual(RECOVERY);
+  });
+
+  it('advertises its inputs', () => {
+    const { properties, ...root } = advertisedInput(getRepo);
+    expect(root).toEqual({
+      $schema: expect.any(String),
+      type: 'object',
+      required: ['repo_type', 'repo_id'],
+      additionalProperties: false,
+    });
+    const described = (schema: object) => ({ ...schema, description: expect.stringMatching(/\S/) });
+    expect(properties).toEqual({
+      repo_type: described({ type: 'string', enum: ['model', 'dataset', 'space'] }),
+      repo_id: described({ type: 'string' }),
+      security_scan: described({ type: 'boolean', default: false }),
+    });
+  });
+});
+
+describe('request', () => {
+  const SHARED = [
+    'private',
+    'disabled',
+    'likes',
+    'trendingScore',
+    'createdAt',
+    'lastModified',
+    'sha',
+    'tags',
+    'cardData',
+    'usedStorage',
+  ];
+  const DOWNLOADS = ['gated', 'downloads', 'downloadsAllTime'];
+
+  it.each([
+    [
+      'model',
+      'https://huggingface.co/example-org/example',
+      [
+        ...DOWNLOADS,
+        'pipeline_tag',
+        'library_name',
+        'safetensors',
+        'gguf',
+        'baseModels',
+        'childrenModelCount',
+      ],
+    ],
+    [
+      'dataset',
+      'https://huggingface.co/datasets/example-org/example',
+      [...DOWNLOADS, 'description', 'mainSize'],
+    ],
+    [
+      'space',
+      'https://huggingface.co/spaces/example-org/example',
+      ['sdk', 'runtime', 'models', 'datasets'],
+    ],
+  ])('asks once for the fields of a %s, never for its file list', async (type, page, fields) => {
+    const { content, data } = await readRecord({ id: REPO }, type);
+    expect(paths()).toEqual([`/api/${type}s/${REPO}`]);
+    const query = [...(hub.requests()[0]?.searchParams ?? [])];
+    expect(query.map((param) => param.join('=')).sort()).toEqual(
+      [...SHARED, ...fields].map((field) => `expand[]=${field}`).sort(),
+    );
+    expect(data).toMatchObject({ repo_type: type, repo_id: REPO, hub_url: page });
+    expect(data).not.toHaveProperty('requested_id');
+    expect(content.groups.top).toEqual({ Type: type, 'Hub page': page });
+  });
+
+  it.each([
+    [{ repo_type: 'Datasets', repo_id: ` ${REPO} ` }],
+    [{ repo_type: 'dataset', repo_id: `datasets/${REPO}` }],
+    [{ repo_type: 'dataset', repo_id: `https://huggingface.co/datasets/${REPO}` }],
+    [{ repo_type: 'dataset', repo_id: `https://hf.co/datasets/${REPO}/` }],
+    [{ repo_type: 'dataset', repo_id: `huggingface.co/datasets/${REPO}` }],
+    [{ repo_type: 'dataset', repo_id: `hf://datasets/${REPO}` }],
+  ])('takes another spelling of the address: %j', async (args) => {
+    hub.answer(`/api/datasets/${REPO}`, json({ id: REPO }));
+    const { data } = await read(args);
+    expect(data).toMatchObject({ repo_type: 'dataset', repo_id: REPO });
+    expect(data).not.toHaveProperty('requested_id');
+  });
+
+  it.each([
+    ['model', 'gpt2', 'openai-community/gpt2', ''],
+    ['dataset', 'Example-Org/Example-Data', 'example-org/example-data', 'datasets/'],
+    ['space', 'example-user/old-demo', 'example-user/speech-demo', 'spaces/'],
+  ])(
+    'gives the current ID of a %s asked for as %s, and its page',
+    async (repo_type, requested_id, repo_id, prefix) => {
+      const current = `/api/${repo_type}s/${repo_id}`;
+      hub.answer(`/api/${repo_type}s/${requested_id}`, movedTo(`${current}?expand[]=sha`));
+      hub.answer(current, json({ id: repo_id }));
+      const { content, data } = await read({ repo_type, repo_id: requested_id });
+      const hub_url = `https://huggingface.co/${prefix}${repo_id}`;
+      expect(data).toMatchObject({ repo_type, repo_id, requested_id, hub_url });
+      expect(content.repo_id).toBe(repo_id);
+      expect(content.groups.top).toMatchObject({ 'Requested as': requested_id });
+    },
+  );
+
+  it('reads a record once in 5 minutes', async () => {
+    const noon = Date.parse('2026-12-22T12:00:00.000Z');
+    vi.useFakeTimers({ toFake: ['Date'], now: noon });
+    hub.answer(PATH, json({ id: REPO, likes: 1 }), json({ id: REPO, likes: 2 }));
+    await read();
+    vi.setSystemTime(noon + 5 * 60_000 - 1);
+    expect((await read()).data.likes).toBe(1);
+    vi.setSystemTime(noon + 5 * 60_000);
+    expect((await read()).data.likes).toBe(2);
+  });
+});
+
+describe('a model', () => {
+  it('has its license, size, use, lineage, and tags', async () => {
+    const { data } = await readRecord(recordModel);
+    expect(data).toStrictEqual({
+      repo_type: 'model',
+      repo_id: REPO,
+      hub_url: `https://huggingface.co/${REPO}`,
+      commit: '0e9e39f249a16976918f6564b8830bc894c89659',
+      created_at: '2024-07-18T08:56:00.000Z',
+      last_modified: '2024-09-25T17:00:57.000Z',
+      disabled: false,
+      gated: 'manual',
+      licenses: ['llama3.1'],
+      likes: 8_490,
+      trending_score: 41,
+      downloads_30d: 3_433_388,
+      downloads_all_time: 198_781_986,
+      stored_bytes_all_revisions: 32_123_357_950,
+      tags: recordModel.tags,
+      languages: ['en', 'de', 'th'],
+      arxiv_ids: ['2204.05149'],
+      dois: ['10.57967/hf/0002'],
+      unlisted_card_keys: [
+        'extra_gated_prompt',
+        'extra_gated_fields',
+        'extra_gated_button_content',
+      ],
+      task: 'text-generation',
+      library: 'transformers',
+      parameter_count: 8_030_261_312,
+      parameters_by_dtype: [
+        { dtype: 'BF16', count: 8_030_261_248 },
+        { dtype: 'I64', count: 64 },
+      ],
+      safetensors_bytes: 16_060_580_326,
+      base_model_relation: 'finetune',
+      base_models: ['meta-llama/Llama-3.1-8B'],
+      training_datasets: ['example-org/instruction-pairs'],
+      derived_model_counts: [
+        { relation: 'adapter', count: 3_177 },
+        { relation: 'merge', count: 106 },
+        { relation: 'quantized', count: 1_026 },
+        { relation: 'drafter', count: 0 },
+        { relation: 'finetune', count: 3_325 },
+      ],
+      notice: GATED,
+    });
+  });
+
+  it('is written as a heading, its page, and named groups of labeled values', async () => {
+    hub.answer(`${PATH}/scan`, json(scanFlagged));
+    hub.answer(PATH, json({ ...recordModel, tags: recordModel.tags.slice(-4) }));
+    const { blocks } = await read({ ...ARGS, security_scan: true });
+    expect(blocks[0]).toBe(
+      [
+        '## example-org/example',
+        '',
+        '**Type:** model | **Commit:** `0e9e39f249a16976918f6564b8830bc894c89659` | **Hub page:** [huggingface.co](<https://huggingface.co/example-org/example>)',
+        '',
+        '### License and access',
+        '**License:** llama3.1 | **Gated:** manual | **Disabled:** false',
+        '',
+        '### Size and use',
+        '**Parameters:** 8030261312 | **Parameters by dtype:** BF16 8030261248, I64 64 | **Safetensors size:** 16060580326 bytes | **Stored across all revisions:** 32123357950 bytes',
+        '**Downloads (30 days):** 3433388 | **Downloads (all time):** 198781986 | **Likes:** 8490 | **Trending score:** 41 | **Created:** 2024-07-18T08:56:00.000Z | **Modified:** 2024-09-25T17:00:57.000Z',
+        '',
+        '### Lineage and structure',
+        '**Task:** text-generation | **Library:** transformers',
+        '**Base model relation:** finetune | **Base models:** meta-llama/Llama-3.1-8B | **Training datasets:** none | **Derived models:** adapter 3177, merge 106, quantized 1026, drafter 0, finetune 3325',
+        '**Languages:** en, de, th | **arXiv IDs:** none | **DOIs:** none',
+        '',
+        '### Tags',
+        '**Tags:** base_model:meta-llama/Llama-3.1-8B, base_model:finetune:meta-llama/Llama-3.1-8B, license:llama3.1, region:us',
+        '**Card keys not shown:** extra_gated_prompt, extra_gated_fields, extra_gated_button_content',
+        '',
+        '### Security scan',
+        '**Scan complete:** true | **Flagged files:** 1',
+        '- **Path:** pytorch_model.bin | **Level:** unsafe',
+      ].join('\n'),
+    );
+  });
+
+  it('counts its parameters from GGUF files when it has no others, without their template', async () => {
+    const { blocks, data } = await readRecord(recordGguf);
+    expect(data).toMatchObject({
+      parameter_count: 8_030_261_312,
+      gguf: { architecture: 'llama', context_length: 131_072 },
+      languages: ['en', 'de'],
+      licenses: ['llama3.1'],
+      unlisted_card_keys: ['quantized_by'],
+    });
+    expect(Object.keys(data.gguf ?? {}).sort()).toEqual(['architecture', 'context_length']);
+    for (const absent of [
+      'base_models',
+      'downloads_all_time',
+      'library',
+      'parameters_by_dtype',
+      'safetensors_bytes',
+      'trending_score',
+    ]) {
+      expect(data).not.toHaveProperty(absent);
+    }
+    expect(blocks.join('\n')).not.toContain('bos_token');
+  });
+
+  it('counts its parameters from safetensors files when it has both kinds', async () => {
+    const { data } = await readRecord({
+      id: REPO,
+      safetensors: { total: 5 },
+      gguf: { total: 7, architecture: 'whisper' },
+    });
+    expect(data.parameter_count).toBe(5);
+    expect(data.gguf).toStrictEqual({ architecture: 'whisper' });
+  });
+
+  it('declares other as its license, with a name and a link', async () => {
+    const { blocks, data } = await readRecord(recordOtherLicense);
+    expect(data).toMatchObject({
+      licenses: ['other'],
+      license_name: 'minimax-h3-community-license-agreement',
+      license_link: 'https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE',
+      unlisted_card_keys: [],
+      notice: OTHER_LICENSE,
+    });
+    expect(blocks[0]).toContain(
+      '**License link:** [license](<https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE>)',
+    );
+  });
+
+  it.each(['LICENSE', './LICENSE_[v2]*.md', 'javascript:alert(1)'])(
+    'shows the license link %s as text, since it is no web address',
+    async (license_link) => {
+      const { blocks, content, data } = await readRecord({ id: REPO, cardData: { license_link } });
+      expect(data.license_link).toBe(license_link);
+      expect(content.groups['License and access']?.['License link']).toBe(
+        `license (${license_link})`,
+      );
+      expect(blocks[0]?.match(/\]\(/g)).toHaveLength(1);
+    },
+  );
+});
+
+describe('a dataset', () => {
+  it('has its excerpt, tasks, languages, and size', async () => {
+    const { blocks, data } = await readRecord(recordDataset, 'dataset');
+    expect(data).toStrictEqual({
+      repo_type: 'dataset',
+      repo_id: REPO,
+      hub_url: `https://huggingface.co/datasets/${REPO}`,
+      commit: '0000000000000000000000000000000000000041',
+      created_at: '2022-03-02T23:29:22.000Z',
+      last_modified: '2024-03-04T13:55:27.000Z',
+      disabled: false,
+      gated: 'no',
+      licenses: ['cc-by-sa-4.0'],
+      likes: 302,
+      trending_score: 0,
+      downloads_30d: 91_847,
+      downloads_all_time: 34_886_484,
+      stored_bytes_all_revisions: 17_738_055,
+      tags: recordDataset.tags,
+      languages: ['en'],
+      arxiv_ids: ['1806.03822', '1606.05250'],
+      dois: [],
+      unlisted_card_keys: ['paperswithcode_id', 'dataset_info', 'configs'],
+      pretty_name: 'Reading Questions 2.0',
+      description:
+        'Dataset Card for Reading Questions 2.0 Dataset Summary A reading comprehension dataset, consisting of questions posed by crowdworkers on a set of Wikipedia articles.',
+      tasks: ['question-answering'],
+      subtasks: ['open-domain-qa', 'extractive-qa'],
+      modalities: ['text'],
+      formats: ['parquet'],
+      size_category: '100K<n<1M',
+      main_branch_bytes: 17_730_583,
+    });
+    // The next call takes the bucket as it is, so it has no backslash.
+    expect(blocks[0]).toContain('**Rows:** `100K<n<1M`');
+  });
+
+  it('has empty lists, and no card fields, without a README', async () => {
+    const { data } = await readRecord(recordNoCard, 'dataset');
+    expect(data).toMatchObject({
+      licenses: [],
+      languages: [],
+      tasks: [],
+      subtasks: [],
+      modalities: [],
+      formats: [],
+      unlisted_card_keys: [],
+      main_branch_bytes: 2_481_936_515,
+      notice: NO_LICENSE,
+    });
+    for (const absent of ['description', 'pretty_name', 'size_category', 'license_name']) {
+      expect(data).not.toHaveProperty(absent);
+    }
+  });
+});
+
+describe('a Space', () => {
+  it('has its SDK, entry file, state, hardware, address, and links', async () => {
+    const { blocks, data } = await readRecord(recordSpace, 'space');
+    expect(data).toStrictEqual({
+      repo_type: 'space',
+      repo_id: REPO,
+      hub_url: `https://huggingface.co/spaces/${REPO}`,
+      commit: '0000000000000000000000000000000000000051',
+      created_at: '2024-11-02T08:32:25.000Z',
+      last_modified: '2025-04-09T20:21:52.000Z',
+      disabled: false,
+      licenses: ['apache-2.0'],
+      likes: 3_609,
+      trending_score: 5,
+      stored_bytes_all_revisions: 5_453_930,
+      tags: ['gradio', 'mcp-server', 'region:us'],
+      arxiv_ids: [],
+      dois: [],
+      unlisted_card_keys: ['emoji', 'colorFrom', 'colorTo', 'pinned', 'disable_embedding'],
+      title: 'Speech Demo',
+      short_description: 'Upgraded to v1.0!',
+      sdk: 'gradio',
+      sdk_version: '5.24.0',
+      app_file: 'app.py',
+      runtime_stage: 'RUNNING',
+      hardware: 'zero-a10g',
+      app_url: 'https://example-user-speech-demo.hf.space',
+      models: ['example-user/speech-82M'],
+      datasets: [],
+    });
+    expect(blocks[0]).toContain('**App:** [app](<https://example-user-speech-demo.hf.space>)');
+  });
+
+  const domains = [{ domain: 'a.hf.space' }, { domain: 'demo.example.com' }];
+  it.each([
+    [
+      'paused, its hardware is what it is set to run on',
+      { stage: 'PAUSED', hardware: { current: null, requested: 't4-small' }, domains },
+      { runtime_stage: 'PAUSED', hardware: 't4-small', app_url: 'https://a.hf.space' },
+    ],
+    [
+      'static, it has no hardware',
+      { stage: 'RUNNING', hardware: { current: null, requested: null }, replicas: { current: 1 } },
+      { runtime_stage: 'RUNNING' },
+    ],
+    [
+      'without an address, it has no app_url',
+      { stage: 'BUILD_ERROR', domains: [] },
+      {
+        runtime_stage: 'BUILD_ERROR',
+      },
+    ],
+  ])('when it is %s', async (_case, runtime, fields) => {
+    const { data } = await readRecord({ id: REPO, runtime }, 'space');
+    const { app_url, hardware, runtime_stage } = data;
+    expect(
+      Object.fromEntries(
+        Object.entries({ runtime_stage, hardware, app_url }).filter(([, value]) => value),
+      ),
+    ).toEqual(fields);
+  });
+});
+
+describe('what the Hub leaves out', () => {
+  const lists = { licenses: [], tags: [], arxiv_ids: [], dois: [], unlisted_card_keys: [] };
+  const BARE: [string, string, object][] = [
+    ['model', '', { languages: [], training_datasets: [] }],
+    [
+      'dataset',
+      'datasets/',
+      { languages: [], tasks: [], subtasks: [], modalities: [], formats: [] },
+    ],
+    ['space', 'spaces/', { models: [], datasets: [] }],
+  ];
+  const bare = (repo_type: string, prefix: string, own: object) => ({
+    repo_type,
+    repo_id: REPO,
+    hub_url: `https://huggingface.co/${prefix}${REPO}`,
+    ...lists,
+    ...own,
+    notice: NO_LICENSE,
+  });
+
+  it.each(BARE)(
+    'is absent from a %s, and never read as zero, false, or no',
+    async (type, prefix, own) => {
+      const { content, data } = await readRecord({ id: REPO }, type);
+      expect(data).toStrictEqual(bare(type, prefix, own));
+      expect(content.groups['License and access']).toEqual({ License: 'not declared' });
+      expect(content.groups).not.toHaveProperty('Size and use');
+    },
+  );
+
+  it.each(BARE)('is the same for a %s whose fields are null', async (type, prefix, own) => {
+    const nulls = Object.fromEntries(
+      Object.keys({ ...recordModel, ...recordDataset, ...recordSpace, gguf: 0, datasets: 0 }).map(
+        (key) => [key, null],
+      ),
+    );
+    const { data } = await readRecord({ ...nulls, id: REPO, private: false }, type);
+    expect(data).toStrictEqual(bare(type, prefix, own));
+  });
+
+  it('differs from a zero and a false the Hub sends', async () => {
+    const { data } = await readRecord({
+      id: REPO,
+      likes: 0,
+      downloads: 0,
+      downloadsAllTime: 0,
+      trendingScore: 0,
+      usedStorage: 0,
+      disabled: false,
+      gated: false,
+    });
+    expect(data).toMatchObject({
+      likes: 0,
+      downloads_30d: 0,
+      downloads_all_time: 0,
+      trending_score: 0,
+      stored_bytes_all_revisions: 0,
+      disabled: false,
+      gated: 'no',
+    });
+  });
+});
+
+describe('card metadata', () => {
+  it.each([
+    ['text', 'mit', ['mit']],
+    ['a list', ['mit', 'apache-2.0'], ['mit', 'apache-2.0']],
+    ['a list with values that are not text', ['mit', 2, null, { name: 'x' }], ['mit']],
+  ])('gives the license of a Space declared as %s', async (_case, license, licenses) => {
+    const { data } = await readRecord({ id: REPO, cardData: { license } }, 'space');
+    expect(data.licenses).toEqual(licenses);
+  });
+
+  it.each([
+    ['model', ['en', 'license:mit'], 'ja', ['ja']],
+    ['dataset', ['license:mit'], ['ja', false, 'en'], ['ja', 'en']],
+    ['dataset', ['language:fr', 'license:mit'], ['ja'], ['fr']],
+  ])(
+    'gives the languages of a %s tagged %j whose card says %j',
+    async (type, tags, language, languages) => {
+      const { data } = await readRecord({ id: REPO, tags, cardData: { language } }, type);
+      expect(data.languages).toEqual(languages);
+    },
+  );
+
+  it('gives several licenses, and every tag as the Hub sends it', async () => {
+    const tags = ['License:MIT', 'license:mit', 'license:cc-by-4.0', 'arxiv:2212.04356', 'odd tag'];
+    const { data } = await readRecord({ id: REPO, tags });
+    expect(data).toMatchObject({
+      licenses: ['mit', 'cc-by-4.0'],
+      arxiv_ids: ['2212.04356'],
+      tags,
+    });
+  });
+
+  it.each([null, 'just text', ['a', 'b'], 7])('reads the card %j as no metadata', async (card) => {
+    const { data } = await readRecord({ id: REPO, cardData: card });
+    expect(data.unlisted_card_keys).toEqual([]);
+    expect(data).not.toHaveProperty('license_name');
+  });
+
+  it.each([
+    ['model', { license_name: ['a'], license_link: { url: 'b' } }],
+    ['dataset', { pretty_name: 2048 }],
+    ['space', { title: 2048, short_description: ['a'], sdk_version: 5.1, app_file: false }],
+  ])('names the keys of a %s whose values are not the text a field needs', async (type, card) => {
+    const { data } = await readRecord({ id: REPO, cardData: card }, type);
+    expect(data.unlisted_card_keys).toEqual(Object.keys(card));
+    for (const field of Object.keys(card)) expect(data).not.toHaveProperty(field);
+  });
+
+  it.each([
+    [
+      'the base models the Hub does not link',
+      { base_model: ['example-org/base-a', 'example-org/base-b'] },
+      {
+        tags: ['base_model:example-org/base-a', 'base_model:finetune:example-org/base-a'],
+        baseModels: { relation: 'finetune', models: [{ id: 'example-org/base-a' }] },
+      },
+    ],
+    ['a base model that is no repository', { base_model: ['base-7B'] }, {}],
+    ['an unquoted no, which YAML reads as false', { language: false }, {}],
+  ])('names a key whose value no field or tag shows: %s', async (_case, cardData, record) => {
+    const { data } = await readRecord({ id: REPO, ...record, cardData });
+    expect(data.unlisted_card_keys).toEqual(Object.keys(cardData));
+  });
+});
+
+describe('notice', () => {
+  const tagged = (...licenses: string[]) => licenses.map((license) => `license:${license}`);
+
+  it.each([
+    ['no license', {}, NO_LICENSE],
+    ['the license other', { tags: tagged('other') }, OTHER_LICENSE],
+    ['other among its licenses', { tags: tagged('mit', 'other') }, OTHER_LICENSE],
+    ['automatic approval', { tags: tagged('mit'), gated: 'auto' }, GATED],
+    ['approval by its authors', { tags: tagged('mit'), gated: 'manual' }, GATED],
+    ['no license and approval', { gated: 'auto' }, `${NO_LICENSE} ${GATED}`],
+    [
+      'the license other and approval',
+      { tags: tagged('other'), gated: 'manual' },
+      `${OTHER_LICENSE} ${GATED}`,
+    ],
+  ])('explains %s', async (_case, record, notice) => {
+    expect((await readRecord({ id: REPO, ...record })).data.notice).toBe(notice);
+  });
+
+  it('is absent from an open repository with a license', async () => {
+    const { blocks, data } = await readRecord({ id: REPO, tags: tagged('mit'), gated: false });
+    expect(data).not.toHaveProperty('notice');
+    expect(blocks).toHaveLength(1);
+  });
+});
+
+describe('security_scan', () => {
+  const SCAN = `${PATH}/scan`;
+  const WITH_SCAN = { ...ARGS, security_scan: true };
+  const LICENSED = { id: REPO, tags: ['license:mit'], gated: false, likes: 3 };
+
+  it.each([
+    ['is left out', {}],
+    ['is false', { security_scan: false }],
+    ['is false as text', { security_scan: 'false' }],
+  ])('sends one request, and gives no scan, when it %s', async (_case, args) => {
+    hub.answer(PATH, json(LICENSED));
+    const { data } = await read({ ...ARGS, ...args });
+    expect(data).not.toHaveProperty('security_scan');
+    expect(paths()).toEqual([PATH]);
+  });
+
+  it.each([true, 'true'])('gives the files the Hub flagged when it is %j', async (flag) => {
+    hub.answer(PATH, json(LICENSED));
+    hub.answer(SCAN, json(scanFlagged));
+    const { data } = await read({ ...ARGS, security_scan: flag });
+    expect(data.security_scan).toStrictEqual({
+      scan_complete: true,
+      flagged_files: [{ path: 'pytorch_model.bin', level: 'unsafe' }],
+    });
+    expect(data).not.toHaveProperty('notice');
+    expect(paths().sort()).toEqual([PATH, SCAN]);
+    expect(hub.requests().find(({ pathname }) => pathname === SCAN)?.search).toBe('');
+  });
+
+  it('gives an empty list for a clean scan, and says when it is not complete', async () => {
+    hub.answer(PATH, json(LICENSED));
+    hub.answer(SCAN, json({ scansDone: false, filesWithIssues: [] }));
+    const { content, data } = await read(WITH_SCAN);
+    expect(data.security_scan).toStrictEqual({ scan_complete: false, flagged_files: [] });
+    expect(content.scan).toEqual({
+      fields: { 'Scan complete': 'false', 'Flagged files': '0' },
+      files: [],
+    });
+  });
+
+  it('gives each level as the Hub names it', async () => {
+    const levels = ['unscanned', 'safe', 'queued', 'error', 'caution', 'suspicious', 'unsafe'];
+    const files = levels.map((level) => ({ path: `weights/${level}.bin`, level }));
+    hub.answer(PATH, json(LICENSED));
+    hub.answer(SCAN, json({ scansDone: true, filesWithIssues: files }));
+    expect((await read(WITH_SCAN)).data.security_scan?.flagged_files).toStrictEqual(files);
+  });
+
+  it.each([
+    ['dataset', `/api/datasets/${REPO}`],
+    ['space', `/api/spaces/${REPO}`],
+  ])('works on a %s', async (repo_type, path) => {
+    hub.answer(path, json({ id: REPO }));
+    hub.answer(`${path}/scan`, json(scanFlagged));
+    const { data } = await read({ repo_type, repo_id: REPO, security_scan: true });
+    expect(data.security_scan?.flagged_files).toHaveLength(1);
+  });
+
+  it('follows an old ID in both requests', async () => {
+    const current = '/api/models/openai-community/gpt2';
+    hub.answer('/api/models/gpt2', movedTo(current));
+    hub.answer('/api/models/gpt2/scan', movedTo(`${current}/scan`));
+    hub.answer(current, json({ id: 'openai-community/gpt2' }));
+    hub.answer(`${current}/scan`, json(scanFlagged));
+    const { data } = await read({ repo_type: 'model', repo_id: 'gpt2', security_scan: true });
+    expect(data).toMatchObject({
+      repo_id: 'openai-community/gpt2',
+      requested_id: 'gpt2',
+      security_scan: { scan_complete: true },
+    });
+  });
+
+  it.each([
+    ['is refused for the quota', () => quotaSpent(118)],
+    ['has another shape', () => Response.json({ scansDone: true })],
+    ['is not there', () => new Response('', { status: 404 })],
+  ])('gives the record and a notice when the scan %s', async (_case, answer) => {
+    hub.answer(PATH, json(LICENSED));
+    hub.answer(SCAN, answer());
+    const { data } = await read(WITH_SCAN);
+    expect(data).toMatchObject({ licenses: ['mit'], likes: 3, notice: SCAN_FAILED });
+    expect(data).not.toHaveProperty('security_scan');
+  });
+
+  it('adds its notice after the others', async () => {
+    hub.answer(PATH, json({ id: REPO, gated: 'auto' }));
+    hub.answer(SCAN, new Response('', { status: 404 }));
+    const { data } = await read(WITH_SCAN);
+    expect(data.notice).toBe(`${NO_LICENSE} ${GATED} ${SCAN_FAILED}`);
+  });
+
+  it('asks for the scan alone when the call is repeated', async () => {
+    vi.useFakeTimers();
+    hub.answer(PATH, json(LICENSED));
+    hub.answer(
+      SCAN,
+      new Response('', { status: 503 }),
+      new Response('', { status: 503 }),
+      json(scanFlagged),
+    );
+    const pending = read(WITH_SCAN);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect((await pending).data.notice).toBe(SCAN_FAILED);
+
+    vi.useRealTimers();
+    const { data } = await read(WITH_SCAN);
+    expect(data.security_scan?.flagged_files).toHaveLength(1);
+    expect(data).not.toHaveProperty('notice');
+    expect(paths().filter((path) => path === PATH)).toHaveLength(1);
+  });
+
+  it('does not hide that the repository is missing', async () => {
+    const missing = () => new Response(errors.repoNotFound.body, errors.repoNotFound);
+    hub.answer(PATH, missing());
+    hub.answer(SCAN, missing());
+    expectFailure(
+      await failTool(getRepo, WITH_SCAN),
+      failureOf('repo_not_found', JsonRpcErrorCode.NotFound),
+    );
+  });
+});
+
+describe('text that looks like Markdown', () => {
+  const LINK = 'https://example.com/a (b)/<c>\\d?e=*f*&amp;g=[h]_i_';
+  const base = {
+    private: false,
+    disabled: true,
+    likes: 1,
+    trendingScore: 0.5,
+    createdAt: HOSTILE_TEXT,
+    lastModified: HOSTILE_TEXT,
+    sha: HOSTILE_LINE,
+    usedStorage: 2,
+  };
+  const downloads = { gated: HOSTILE_TEXT, downloads: 3, downloadsAllTime: 4 };
+  const card = { license_name: HOSTILE_TEXT, license_link: LINK, [HOSTILE_TEXT]: 1 };
+  const tags = (...prefixes: string[]) => [
+    HOSTILE_LINE,
+    ...['license', 'arxiv', 'doi', ...prefixes].map((prefix) => `${prefix}:${HOSTILE_TEXT}`),
+  ];
+
+  const HOSTILE: Record<string, object> = {
+    model: {
+      ...base,
+      ...downloads,
+      tags: tags('dataset'),
+      cardData: { ...card, language: [HOSTILE_TEXT, 'en'] },
+      pipeline_tag: HOSTILE_TEXT,
+      library_name: HOSTILE_TEXT,
+      safetensors: { total: 5, totalFileSize: 6, parameters: { [HOSTILE_TEXT]: 5, F32: 0 } },
+      gguf: { architecture: HOSTILE_TEXT, context_length: 7 },
+      baseModels: { relation: HOSTILE_TEXT, models: [{ id: HOSTILE_TEXT }, { id: 'x' }] },
+      childrenModelCount: { [HOSTILE_TEXT]: 8 },
+    },
+    dataset: {
+      ...base,
+      ...downloads,
+      tags: [
+        ...tags('language', 'task_categories', 'task_ids', 'modality', 'format'),
+        `size_categories:${HOSTILE_LINE}`,
+      ],
+      cardData: { ...card, pretty_name: HOSTILE_TEXT },
+      description: HOSTILE_TEXT,
+      mainSize: 9,
+    },
+    space: {
+      ...base,
+      tags: tags(),
+      cardData: {
+        ...card,
+        license: HOSTILE_TEXT,
+        title: HOSTILE_TEXT,
+        short_description: HOSTILE_TEXT,
+        sdk_version: HOSTILE_TEXT,
+        app_file: HOSTILE_TEXT,
+      },
+      sdk: HOSTILE_TEXT,
+      models: [HOSTILE_TEXT, 'x'],
+      datasets: [HOSTILE_TEXT],
+      runtime: {
+        stage: HOSTILE_TEXT,
+        hardware: { requested: HOSTILE_TEXT },
+        domains: [{ domain: 'a.hf.space' }],
+      },
+    },
+  };
+
+  /** Reads a record of hostile text under an old ID, with a scan, so that every field has a value. */
+  async function readHostile(repo_type: string) {
+    const current = `/api/${repo_type}s/${REPO}`;
+    hub.answer(`/api/${repo_type}s/old-name`, movedTo(current));
+    hub.answer(`/api/${repo_type}s/old-name/scan`, movedTo(`${current}/scan`));
+    hub.answer(current, json({ id: REPO, ...HOSTILE[repo_type] }));
+    hub.answer(
+      `${current}/scan`,
+      json({ scansDone: true, filesWithIssues: [{ path: HOSTILE_TEXT, level: HOSTILE_TEXT }] }),
+    );
+    return await read({ repo_type, repo_id: 'old-name', security_scan: true });
+  }
+
+  it.each(['model', 'dataset', 'space'])('is unchanged in the fields of a %s', async (type) => {
+    const { content, data } = await readHostile(type);
+    expect(data).toMatchObject({
+      commit: HOSTILE_LINE,
+      created_at: HOSTILE_TEXT,
+      license_name: HOSTILE_TEXT,
+      license_link: LINK,
+      licenses: [HOSTILE_TEXT],
+      arxiv_ids: [HOSTILE_TEXT],
+      dois: [HOSTILE_TEXT],
+      unlisted_card_keys: [HOSTILE_TEXT],
+      security_scan: { flagged_files: [{ path: HOSTILE_TEXT, level: HOSTILE_TEXT }] },
+    });
+    expect(data.tags[0]).toBe(HOSTILE_LINE);
+    expect(content.groups['License and access']).toMatchObject({ 'License link': LINK });
+  });
+
+  it('is given for every output field by one type or another', async () => {
+    const fields = new Set<string>();
+    for (const type of Object.keys(HOSTILE)) {
+      for (const field of Object.keys((await readHostile(type)).data)) fields.add(field);
+    }
+    expect([...fields].sort()).toEqual([...Object.keys(getRepo.output.shape), 'notice'].sort());
+  });
+
+  it('is one line in the excerpt of a dataset', async () => {
+    const { data } = await readHostile('dataset');
+    expect(data.description).toBe(`${HOSTILE_LINE} # l - m > n 1. o`);
+  });
+});
+
+describe('failures', () => {
+  it.each([
+    [{ repo_id: REPO }, 'repo_type'],
+    [{ repo_type: 'model' }, 'repo_id'],
+    [{ repo_type: '', repo_id: REPO }, 'repo_type'],
+    [{ repo_type: 'collection', repo_id: REPO }, 'repo_type'],
+    [{ ...ARGS, security_scan: 'deep' }, 'security_scan'],
+    [{ ...ARGS, revision: 'main' }, 'revision'],
+  ])('refuses arguments outside the schema without a request: %j', async (args, field) => {
+    const failure = await failTool(getRepo, args);
+    expect(failure.code).toBe(JsonRpcErrorCode.InvalidParams);
+    expect(failure.text).toContain(field);
+    expect(hub.requests()).toEqual([]);
+  });
+
+  it.each([
+    ['model', '', []],
+    ['model', 'example-org/', []],
+    ['model', 'a/b/c', []],
+    ['model', '../example', []],
+    ['model', 'example-org/a--b', []],
+    ['model', 'example-org/example.git', []],
+    ['model', 'https://example.com/example-org/example', []],
+    ['model', 'http://huggingface.co/example-org/example', []],
+    ['model', HOSTILE_LINE, []],
+    // Both types are named.
+    ['model', `datasets/${REPO}`, ['dataset', 'model']],
+    ['dataset', `https://huggingface.co/${REPO}`, ['model', 'dataset']],
+    ['space', `hf.co/datasets/${REPO}`, ['dataset', 'space']],
+    // The ID that was found is named, and where the rest belongs.
+    ['model', `https://huggingface.co/${REPO}/tree/v1`, [REPO, 'revision', 'path']],
+    ['dataset', `https://hf.co/datasets/${REPO}/blob/main/x.csv`, [REPO, 'revision', 'path']],
+  ])('gives invalid_repo_id for the %s %j, without a request', async (type, repo_id, named) => {
+    const failure = await failTool(getRepo, { repo_type: type, repo_id });
+    expectFailure(failure, failureOf('invalid_repo_id', JsonRpcErrorCode.ValidationError));
+    const explained = failure.message.replace(repo_id, '');
+    for (const word of named) expect(explained).toContain(word);
+    expect(hub.requests()).toEqual([]);
+  });
+
+  it('gives repo_not_found for a missing repository, and says that it may be private', async () => {
+    hub.answer(PATH, new Response(errors.repoNotFound.body, errors.repoNotFound));
+    const failure = await failTool(getRepo, ARGS);
+    expectFailure(failure, failureOf('repo_not_found', JsonRpcErrorCode.NotFound));
+    expect(failure.message).toContain(REPO);
+    expect(failure.message).toContain('private');
+    expect(failure.text).not.toContain('password');
+  });
+
+  it('gives repo_disabled when the Hub refuses a disabled repository', async () => {
+    const headers = { 'x-error-message': 'Access to this resource is disabled.' };
+    hub.answer(PATH, new Response('', { status: 403, headers }));
+    expectFailure(
+      await failTool(getRepo, ARGS),
+      failureOf('repo_disabled', JsonRpcErrorCode.Forbidden),
+    );
+  });
+
+  it('gives the record of a disabled repository when the Hub still has one', async () => {
+    const { content, data } = await readRecord({ id: REPO, disabled: true });
+    expect(data.disabled).toBe(true);
+    expect(content.groups['License and access']).toMatchObject({ Disabled: 'true' });
+  });
+
+  it('gives rate_limited with the wait the Hub names', async () => {
+    hub.answer(PATH, quotaSpent(118));
+    const failure = await failTool(getRepo, ARGS);
+    expectFailure(failure, failureOf('rate_limited', JsonRpcErrorCode.RateLimited));
+    expect(failure.data).toMatchObject({ retryable: true, retryAfter: 118 });
+    expect(failure.text).toContain('retry after 118');
+  });
+
+  it('gives ServiceUnavailable, and no record, for an answer that is not one', async () => {
+    hub.answer(PATH, json({ error: 'maintenance' }));
+    const failure = await failTool(getRepo, ARGS);
+    expect(failure.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+    expect(failure.data.reason).toBeUndefined();
+  });
+});

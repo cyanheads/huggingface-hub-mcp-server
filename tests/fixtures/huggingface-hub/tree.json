@@ -1,0 +1,44 @@
+[
+  {
+    "type": "directory",
+    "oid": "9a635822cf47a3cf04833cac06ce98d74dd2fd77",
+    "size": 0,
+    "path": "scheduler"
+  },
+  {
+    "type": "directory",
+    "oid": "01270685183a62296c9b774b4155895a27084ec2",
+    "size": 0,
+    "path": "unet"
+  },
+  {
+    "type": "file",
+    "oid": "7691f136a2661ab8fa1e9396a024016ae8aa4799",
+    "size": 1562,
+    "path": ".gitattributes"
+  },
+  {
+    "type": "file",
+    "oid": "af7e355e31c0d976933aa0d06759611151ad8c39",
+    "size": 14109,
+    "path": "LICENSE.md"
+  },
+  {
+    "type": "file",
+    "oid": "6b1b855d1990dae016602a5855581b4c23cee376",
+    "size": 80188,
+    "path": "pipeline.png"
+  },
+  {
+    "type": "file",
+    "oid": "a4e26e69370f72c43e5b5f53879919c86bcd6822",
+    "size": 6938078334,
+    "lfs": {
+      "oid": "31e35c80fc4829d14f90153f4c74cd59c90b779f6afe05a74cd6120b893f7e5b",
+      "size": 6938078334,
+      "pointerSize": 135
+    },
+    "xetHash": "3d6f740fa52572e1071b8ecb7c5f8a8e2cbef596a51121102877bd9900078891",
+    "path": "unet/diffusion_model.safetensors"
+  }
+]

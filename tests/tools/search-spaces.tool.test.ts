@@ -1,0 +1,586 @@
+/**
+ * @fileoverview Tests for hfhub_search_spaces, run from arguments to both result surfaces against a scripted Hub.
+ * @module tests/tools/search-spaces.tool.test
+ */
+
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { describe, expect, it } from 'vitest';
+import errors from '../fixtures/huggingface-hub/errors.json' with { type: 'json' };
+import spacesPage from '../fixtures/huggingface-hub/search-spaces.json' with { type: 'json' };
+import {
+  advertisedInput,
+  callList,
+  callTool,
+  expectFailure,
+  failTool,
+  filtersOf,
+  HOSTILE_LINE,
+  HOSTILE_TEXT,
+  json,
+  quotaSpent,
+  shownAs,
+  useHub,
+} from '../helpers/tool-harness.js';
+
+const PATH = '/api/spaces';
+const HUB_TOKEN = 'eyIkb3IiOlt7Imxpa2VzIjoxNDk2LCJfaWQiOnsiJGd0Ijoi+/fX1dfQ==';
+
+const hub = useHub();
+const importTool = () => import('@/mcp-server/tools/definitions/search-spaces.tool.js');
+const { searchSpaces } = await hub.load(importTool);
+const strict = await hub.load(importTool, { clampLimits: false });
+
+/** Recovery texts, word for word from docs/design.md. */
+const RECOVERY = {
+  invalid_repo_id:
+    'Pass uses_model as hfhub_search_models returns repo_id, and uses_dataset as hfhub_search_datasets returns it.',
+  invalid_cursor:
+    'Repeat hfhub_search_spaces with the same arguments that returned this cursor, or omit cursor to start from the first page.',
+  rate_limited:
+    'Wait the number of seconds in retryAfter, then call hfhub_search_spaces again with the same arguments.',
+} as const;
+
+const refused = (reason: keyof typeof RECOVERY) => ({
+  code: JsonRpcErrorCode.ValidationError,
+  reason,
+  recovery: RECOVERY[reason],
+});
+
+/** The label of each output field but the ID, which is the row's heading. */
+const LABELS = {
+  title: 'Title',
+  short_description: 'Description',
+  sdk: 'SDK',
+  runtime_stage: 'State',
+  licenses: 'License',
+  models: 'Models',
+  datasets: 'Datasets',
+  likes: 'Likes',
+  trending_score: 'Trending score',
+  created_at: 'Created',
+  last_modified: 'Modified',
+};
+
+const shown = ({ repo_id, ...fields }: { repo_id: string }) => ({
+  title: repo_id,
+  fields: shownAs(fields, LABELS),
+  prose: [],
+});
+
+/** Runs a search that matches nothing, and gives back what it sent and what it said. */
+async function searchFor(args: Record<string, unknown>) {
+  hub.answer(PATH, json([]));
+  const { data } = await callList(searchSpaces, args);
+  const url = hub.requests().at(-1);
+  return { data, sent: filtersOf(url), url };
+}
+
+describe('definition', () => {
+  it('has the name, title, description, and hints of the design', () => {
+    expect(searchSpaces).toMatchObject({
+      name: 'hfhub_search_spaces',
+      title: 'Search Hub Spaces',
+      description:
+        'Search public Spaces, the demo apps hosted on the Hugging Face Hub, by SDK, author, tag, or the model or dataset they use. Filters combine with AND. The query matches words in repository IDs, not titles or descriptions. Each row gives the title, short description, SDK, running state, declared license, linked models and datasets, and likes. Spaces have no download counts, and the Hub cannot filter them by license. The Hub reports no match total; next_cursor means more follow. Open one Space with hfhub_get_repo.',
+      annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
+    });
+  });
+
+  it('declares each reason of the design, and no other', () => {
+    expect(
+      Object.fromEntries(searchSpaces.errors?.map((entry) => [entry.reason, entry.recovery]) ?? []),
+    ).toEqual(RECOVERY);
+  });
+
+  it('advertises every input as optional, with no maximum on a number', () => {
+    const { properties, ...root } = advertisedInput(searchSpaces);
+    expect(root).toEqual({
+      $schema: expect.any(String),
+      type: 'object',
+      additionalProperties: false,
+    });
+    const text = { type: 'string' };
+    const described = (schema: object) => ({ ...schema, description: expect.stringMatching(/\S/) });
+    expect(properties).toEqual({
+      query: described({ ...text, maxLength: 200 }),
+      author: described({ ...text, maxLength: 96 }),
+      sdk: described({ ...text, enum: ['gradio', 'docker', 'static', 'streamlit'] }),
+      uses_model: described(text),
+      uses_dataset: described(text),
+      tags: described({ type: 'array', items: text, maxItems: 10 }),
+      sort: described({
+        ...text,
+        enum: ['likes', 'trending', 'created', 'modified'],
+        default: 'likes',
+      }),
+      limit: described({ type: 'integer', minimum: 1, default: 25 }),
+      cursor: described(text),
+    });
+  });
+});
+
+describe('request', () => {
+  it('asks for the 25 most liked Spaces and every field a row shows', async () => {
+    const { data, url } = await searchFor({});
+    expect([...(url?.searchParams ?? [])].map((param) => param.join('=')).sort()).toEqual([
+      'expand[]=cardData',
+      'expand[]=createdAt',
+      'expand[]=datasets',
+      'expand[]=lastModified',
+      'expand[]=likes',
+      'expand[]=models',
+      'expand[]=private',
+      'expand[]=runtime',
+      'expand[]=sdk',
+      'expand[]=tags',
+      'expand[]=trendingScore',
+      'limit=25',
+      'sort=likes',
+    ]);
+    expect(data).toMatchObject({ appliedSort: 'likes', appliedFilters: [] });
+  });
+
+  const EACH_FILTER: [Record<string, unknown>, string[], string[]][] = [
+    [{ query: 'site builder' }, ['search=site builder'], ['query=site builder']],
+    [{ author: 'openai' }, ['author=openai'], ['author=openai']],
+    [{ sdk: 'gradio' }, ['filter=gradio'], ['sdk=gradio']],
+    [
+      { uses_model: 'openai/whisper-large-v3' },
+      ['models=openai/whisper-large-v3'],
+      ['uses_model=openai/whisper-large-v3'],
+    ],
+    [
+      { uses_dataset: 'rajpurkar/squad' },
+      ['datasets=rajpurkar/squad'],
+      ['uses_dataset=rajpurkar/squad'],
+    ],
+    [
+      { tags: ['mcp-server', 'region:us'] },
+      ['filter=mcp-server', 'filter=region:us'],
+      ['tags=mcp-server', 'tags=region:us'],
+    ],
+  ];
+
+  it.each(EACH_FILTER)('sends %j alone', async (args, sent, appliedFilters) => {
+    const search = await searchFor(args);
+    expect(search.sent).toEqual(sent);
+    expect(search.data.appliedFilters).toEqual(appliedFilters);
+  });
+
+  it('sends every filter at once', async () => {
+    const { data, sent } = await searchFor({
+      query: 'demo',
+      author: 'example-org',
+      sdk: 'Docker',
+      uses_model: 'https://huggingface.co/openai/whisper-large-v3',
+      uses_dataset: 'datasets/rajpurkar/squad',
+      tags: 'mcp-server',
+    });
+    expect(sent).toEqual([
+      'author=example-org',
+      'datasets=rajpurkar/squad',
+      'filter=docker',
+      'filter=mcp-server',
+      'models=openai/whisper-large-v3',
+      'search=demo',
+    ]);
+    expect(data.appliedFilters).toEqual([
+      'query=demo',
+      'author=example-org',
+      'sdk=docker',
+      'uses_model=openai/whisper-large-v3',
+      'uses_dataset=rajpurkar/squad',
+      'tags=mcp-server',
+    ]);
+  });
+
+  it.each([
+    ['likes', 'likes'],
+    ['trending', 'trendingScore'],
+    ['created', 'createdAt'],
+    ['modified', 'lastModified'],
+  ])('sorts by %s as the Hub calls it', async (sort, key) => {
+    const { data, url } = await searchFor({ sort });
+    expect(url?.searchParams.getAll('sort')).toEqual([key]);
+    expect(data.appliedSort).toBe(sort);
+  });
+
+  it('reads blank inputs as unset', async () => {
+    const { data, sent, url } = await searchFor({
+      query: '',
+      author: ' ',
+      sdk: '',
+      uses_model: '',
+      uses_dataset: '\t',
+      tags: '',
+      sort: '',
+      cursor: '',
+    });
+    expect(sent).toEqual([]);
+    expect(url?.searchParams.get('sort')).toBe('likes');
+    expect(data.appliedFilters).toEqual([]);
+  });
+
+  it.each([
+    [{ sdk: ' GRADIO ' }, 'filter=gradio'],
+    [{ sdk: 'Stream-Lit' }, 'filter=streamlit'],
+  ])('folds the spelling of an enum: %j', async (args, param) => {
+    expect((await searchFor(args)).sent).toEqual([param]);
+  });
+
+  it('never asks for a tag list', async () => {
+    await searchFor({ sdk: 'gradio', tags: ['mcp-server'] });
+    expect(hub.tagListRequests()).toEqual([]);
+  });
+
+  it.each([
+    [{ query: 'x'.repeat(201) }],
+    [{ sdk: 'react' }],
+    [{ sort: 'downloads' }],
+    [{ limit: 0 }],
+    [{ tags: Array.from({ length: 11 }, (_, index) => `tag-${index}`) }],
+    [{ license: 'mit' }],
+  ])('refuses arguments outside the schema without a request: %j', async (args) => {
+    const failure = await failTool(searchSpaces, args);
+    expect(failure.code).toBe(JsonRpcErrorCode.InvalidParams);
+    expect(failure.text).toContain(Object.keys(args)[0]);
+    expect(hub.requests()).toEqual([]);
+  });
+});
+
+describe('rows', () => {
+  it('gives each field the Hub has, on both surfaces', async () => {
+    hub.answer(PATH, json(spacesPage.slice(0, 1)));
+    const { content, data } = await callList(searchSpaces);
+    expect(data.spaces).toStrictEqual([
+      {
+        repo_id: 'example-user/site-builder',
+        title: 'Site Builder v4',
+        short_description: 'Generate any application by describing it',
+        sdk: 'docker',
+        runtime_stage: 'RUNNING',
+        licenses: ['mit'],
+        models: ['deepseek-ai/DeepSeek-V3.2', 'Qwen/Qwen3-Coder-30B-A3B-Instruct'],
+        datasets: [],
+        likes: 16_550,
+        trending_score: 0,
+        created_at: '2025-03-26T19:26:05.000Z',
+        last_modified: '2026-02-06T12:47:43.000Z',
+      },
+    ]);
+    expect(content.opening).toEqual({ 'Spaces on this page': '1' });
+    expect(content.rows).toEqual([
+      {
+        title: 'example-user/site-builder',
+        prose: [],
+        fields: {
+          Title: 'Site Builder v4',
+          Description: 'Generate any application by describing it',
+          SDK: 'docker',
+          State: 'RUNNING',
+          License: 'mit',
+          Models: 'deepseek-ai/DeepSeek-V3.2, Qwen/Qwen3-Coder-30B-A3B-Instruct',
+          Datasets: 'none',
+          Likes: '16550',
+          'Trending score': '0',
+          Created: '2025-03-26T19:26:05.000Z',
+          Modified: '2026-02-06T12:47:43.000Z',
+        },
+      },
+    ]);
+  });
+
+  it('writes a heading and lines of labeled values for each Space', async () => {
+    hub.answer(PATH, json(spacesPage.slice(2)));
+    const { blocks } = await callTool(searchSpaces);
+    expect(blocks[0]?.split('\n').slice(0, 6)).toEqual([
+      '**Spaces on this page:** 1',
+      '',
+      '### example-lab/computer-agent',
+      '**Title:** Computer Agent',
+      '**SDK:** gradio | **State:** PAUSED | **License:** not declared',
+      '**Models:** Qwen/Qwen2.5-VL-72B-Instruct | **Datasets:** example-user/screenshots, example-lab/computer-agent-logs',
+    ]);
+  });
+
+  it('shows the same values on both surfaces for rows of every shape', async () => {
+    hub.answer(PATH, json(spacesPage));
+    const { content, data } = await callList(searchSpaces);
+    expect(data.spaces).toHaveLength(3);
+    expect(content.rows).toEqual(data.spaces.map(shown));
+  });
+
+  it('shows every model of a Space that links hundreds', async () => {
+    const models = Array.from({ length: 200 }, (_, index) => `example-org/model-${index}`);
+    hub.answer(PATH, json([{ id: 'a/b', models }]));
+    const { content, data } = await callList(searchSpaces);
+    expect(data.spaces[0]?.models).toEqual(models);
+    expect(content.rows[0]?.fields.Models).toBe(models.join(', '));
+  });
+
+  it('leaves out what the Hub leaves out, and reports a missing list as empty', async () => {
+    hub.answer(PATH, json([{ id: 'example-org/bare' }]));
+    const { content, data } = await callList(searchSpaces);
+    expect(data.spaces).toStrictEqual([
+      { repo_id: 'example-org/bare', licenses: [], models: [], datasets: [] },
+    ]);
+    expect(content.rows).toEqual([
+      {
+        title: 'example-org/bare',
+        prose: [],
+        fields: { License: 'not declared', Models: 'none', Datasets: 'none' },
+      },
+    ]);
+  });
+
+  it('carries text that looks like Markdown unchanged in every field', async () => {
+    hub.answer(
+      PATH,
+      json([
+        {
+          id: HOSTILE_LINE,
+          sdk: HOSTILE_TEXT,
+          runtime: { stage: HOSTILE_TEXT },
+          models: [HOSTILE_TEXT, 'x'],
+          datasets: [HOSTILE_LINE, HOSTILE_TEXT],
+          cardData: {
+            title: HOSTILE_TEXT,
+            short_description: HOSTILE_TEXT,
+            license: [HOSTILE_TEXT, 'mit'],
+          },
+          likes: 0,
+          trendingScore: 0.5,
+          createdAt: HOSTILE_TEXT,
+          lastModified: HOSTILE_TEXT,
+        },
+        spacesPage[0],
+      ]),
+    );
+    const { content, data } = await callList(searchSpaces);
+    const [hostile] = data.spaces;
+    expect(Object.keys(hostile ?? {}).sort()).toEqual(
+      Object.keys(searchSpaces.output.shape.spaces.element.shape).sort(),
+    );
+    expect(hostile).toMatchObject({
+      repo_id: HOSTILE_LINE,
+      title: HOSTILE_TEXT,
+      licenses: [HOSTILE_TEXT, 'mit'],
+      datasets: [HOSTILE_LINE, HOSTILE_TEXT],
+    });
+    expect(content.rows).toEqual(data.spaces.map(shown));
+  });
+});
+
+describe('pages', () => {
+  it('gives a cursor on a full page that more rows follow', async () => {
+    hub.answer(PATH, json(spacesPage, { nextCursor: HUB_TOKEN }));
+    const { data } = await callList(searchSpaces, { limit: 3 });
+    expect(data.spaces).toHaveLength(3);
+    expect(data.next_cursor).toMatch(/^[\w-]+$/);
+    expect(data).not.toHaveProperty('notice');
+  });
+
+  it('gives none on a page shorter than its limit', async () => {
+    hub.answer(PATH, json(spacesPage));
+    const { data } = await callList(searchSpaces, { limit: 4 });
+    expect(data).not.toHaveProperty('next_cursor');
+    expect(data).not.toHaveProperty('notice');
+  });
+
+  it('says that nothing matched on an empty first page', async () => {
+    hub.answer(PATH, json([]));
+    const { content, data } = await callList(searchSpaces);
+    expect(data).toEqual({
+      spaces: [],
+      appliedSort: 'likes',
+      appliedFilters: [],
+      notice: 'No Spaces matched.',
+    });
+    expect(content.opening).toEqual({ 'Spaces on this page': '0' });
+  });
+
+  it('says that an empty later page follows the last one', async () => {
+    hub.answer(PATH, json(spacesPage, { nextCursor: HUB_TOKEN }), json([]));
+    const args = { sdk: 'gradio', author: 'example-org' };
+    const first = await callList(searchSpaces, args);
+    const { data } = await callList(searchSpaces, { ...args, cursor: first.data.next_cursor });
+    expect(data).toEqual({
+      spaces: [],
+      appliedSort: 'likes',
+      appliedFilters: ['author=example-org', 'sdk=gradio'],
+      notice: 'This page is empty: the previous page was the last.',
+    });
+  });
+
+  it('says nothing about a page without rows that still has a next page', async () => {
+    hub.answer(PATH, json([], { nextCursor: HUB_TOKEN }));
+    const { data } = await callList(searchSpaces, { query: 'demo' });
+    expect(data.next_cursor).toBeDefined();
+    expect(data).not.toHaveProperty('notice');
+  });
+});
+
+describe('cursor', () => {
+  const ARGS = { query: 'demo', sdk: 'gradio' };
+
+  async function firstPage() {
+    hub.answer(PATH, json(spacesPage, { nextCursor: HUB_TOKEN }));
+    const { data } = await callList(searchSpaces, ARGS);
+    return data.next_cursor;
+  }
+
+  it('repeats the request with the Hub token added', async () => {
+    const cursor = await firstPage();
+    hub.answer(PATH, json(spacesPage.slice(0, 1)));
+    const { data } = await callList(searchSpaces, { ...ARGS, cursor });
+    const [first, second] = hub.requests();
+    expect(second?.searchParams.get('cursor')).toBe(HUB_TOKEN);
+    second?.searchParams.delete('cursor');
+    expect([...(second?.searchParams ?? [])]).toEqual([...(first?.searchParams ?? [])]);
+    expect(data).not.toHaveProperty('next_cursor');
+  });
+
+  it('may change its limit, and the spelling of a filter', async () => {
+    const cursor = await firstPage();
+    hub.answer(PATH, json([]));
+    await callList(searchSpaces, { query: ' demo', sdk: 'Gradio', limit: 500, cursor });
+    expect(hub.requests()[1]?.searchParams.get('limit')).toBe('500');
+    expect(hub.requests()[1]?.searchParams.get('cursor')).toBe(HUB_TOKEN);
+  });
+
+  it.each([
+    [{ query: 'agent' }],
+    [{ author: 'openai' }],
+    [{ sdk: 'docker' }],
+    [{ uses_model: 'a/b' }],
+    [{ uses_dataset: 'a/b' }],
+    [{ tags: ['mcp-server'] }],
+    [{ sort: 'trending' }],
+  ])('is refused, without a search, once %j changes', async (change) => {
+    const cursor = await firstPage();
+    const failure = await failTool(searchSpaces, { ...ARGS, ...change, cursor });
+    expectFailure(failure, refused('invalid_cursor'));
+    expect(hub.requests()).toHaveLength(1);
+  });
+
+  it('is refused when it is not one this tool gave', async () => {
+    const failure = await failTool(searchSpaces, { cursor: 'garbage' });
+    expectFailure(failure, refused('invalid_cursor'));
+    expect(hub.requests()).toEqual([]);
+  });
+
+  it('is refused when the Hub refuses it', async () => {
+    const cursor = await firstPage();
+    hub.answer(PATH, new Response(errors.invalidSearchCursor.body, errors.invalidSearchCursor));
+    const failure = await failTool(searchSpaces, { ...ARGS, cursor });
+    expectFailure(failure, refused('invalid_cursor'));
+  });
+});
+
+describe('limit', () => {
+  it('is served at 1,000 when it is higher, and says so', async () => {
+    hub.answer(PATH, json(spacesPage));
+    const { data } = await callList(searchSpaces, { limit: 1_001 });
+    expect(hub.requests()[0]?.searchParams.get('limit')).toBe('1000');
+    expect(data.notice).toBe('limit 1001 is above the 1000-row maximum, so 1000 was applied.');
+  });
+
+  it('is served as asked up to 1,000', async () => {
+    hub.answer(PATH, json(spacesPage));
+    const { data } = await callList(searchSpaces, { limit: 1_000 });
+    expect(hub.requests()[0]?.searchParams.get('limit')).toBe('1000');
+    expect(data).not.toHaveProperty('notice');
+  });
+
+  it('is advertised and enforced in strict mode', async () => {
+    expect(advertisedInput(strict.searchSpaces).properties.limit).toMatchObject({
+      type: 'integer',
+      minimum: 1,
+      maximum: 1_000,
+      default: 25,
+    });
+    const failure = await failTool(strict.searchSpaces, { limit: 1_001 });
+    expect(failure.code).toBe(JsonRpcErrorCode.InvalidParams);
+    expect(failure.text).toContain('limit');
+    expect(hub.requests()).toEqual([]);
+
+    hub.answer(PATH, json(spacesPage));
+    const { data } = await callList(strict.searchSpaces, { limit: 1_000 });
+    expect(data).not.toHaveProperty('notice');
+  });
+});
+
+describe('notice', () => {
+  it.each([
+    [
+      { author: 'OpenAI' },
+      'No Spaces matched. author must match the namespace exactly, including case.',
+    ],
+    [
+      { query: 'a chat demo' },
+      'No Spaces matched. query matches words in repository IDs, not card text; try fewer words.',
+    ],
+    [
+      { sdk: 'static', tags: ['mcp-server'] },
+      'No Spaces matched. Filters combine with AND; drop one and search again.',
+    ],
+    [{ sdk: 'static' }, 'No Spaces matched.'],
+    [
+      { uses_model: 'a/b' },
+      'No Spaces matched. A Space can link a repository by a former ID, so try that spelling too.',
+    ],
+    [
+      { query: 'q', author: 'a', limit: 3_000 },
+      'limit 3000 is above the 1000-row maximum, so 1000 was applied. No Spaces matched. author must match the namespace exactly, including case. query matches words in repository IDs, not card text; try fewer words. Filters combine with AND; drop one and search again.',
+    ],
+  ])('explains why %j matched nothing', async (args, notice) => {
+    expect((await searchFor(args)).data.notice).toBe(notice);
+  });
+
+  it('shows caller text exactly among the filters', async () => {
+    const { data } = await searchFor({ query: HOSTILE_LINE, tags: [HOSTILE_LINE] });
+    expect(data.appliedFilters).toEqual([`query=${HOSTILE_LINE}`, `tags=${HOSTILE_LINE}`]);
+  });
+});
+
+describe('failures', () => {
+  it.each([
+    { uses_model: 'not a repo' },
+    { uses_model: 'https://huggingface.co/datasets/rajpurkar/squad' },
+    { uses_model: 'openai/whisper-large-v3/tree/main' },
+    { uses_dataset: 'https://huggingface.co/openai/whisper-large-v3' },
+    { uses_dataset: 'a--b/c' },
+  ])('gives invalid_repo_id for %j, without a request', async (args) => {
+    expectFailure(await failTool(searchSpaces, args), refused('invalid_repo_id'));
+    expect(hub.requests()).toEqual([]);
+  });
+
+  it('gives rate_limited with the wait the Hub names', async () => {
+    hub.answer(PATH, quotaSpent(118));
+    const failure = await failTool(searchSpaces);
+    expectFailure(failure, {
+      code: JsonRpcErrorCode.RateLimited,
+      reason: 'rate_limited',
+      recovery: RECOVERY.rate_limited,
+    });
+    expect(failure.data).toMatchObject({ retryable: true, retryAfter: 118 });
+    expect(failure.text).toContain('retry after 118');
+  });
+
+  it("gives rate_limited once this server's own share of the quota is spent", async () => {
+    // 60 requests in 30 seconds is the share of a server without a token.
+    hub.answer(PATH, ...Array.from({ length: 60 }, () => json([])));
+    for (let index = 0; index < 60; index += 1)
+      await callTool(searchSpaces, { query: `q${index}` });
+
+    const failure = await failTool(searchSpaces, { query: 'one more' });
+    expectFailure(failure, {
+      code: JsonRpcErrorCode.RateLimited,
+      reason: 'rate_limited',
+      recovery: RECOVERY.rate_limited,
+    });
+    // A wait of up to 10 seconds would have been waited out.
+    expect(failure.data.retryAfter).toBeGreaterThan(10);
+    expect(hub.requests()).toHaveLength(60);
+  });
+});

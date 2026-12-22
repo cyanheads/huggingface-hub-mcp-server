@@ -1,0 +1,4 @@
+{
+  "scansDone": true,
+  "filesWithIssues": [{ "path": "pytorch_model.bin", "level": "unsafe" }]
+}

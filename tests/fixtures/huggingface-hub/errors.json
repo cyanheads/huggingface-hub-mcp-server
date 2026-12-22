@@ -1,0 +1,144 @@
+{
+  "repoNotFound": {
+    "url": "https://huggingface.co/example-user/nothing-here/raw/main/README.md",
+    "status": 401,
+    "headers": {
+      "content-type": "text/plain; charset=utf-8",
+      "ratelimit": "\"resolvers\";r=2999;t=117",
+      "ratelimit-policy": "\"fixed window\";\"resolvers\";q=3000;w=300",
+      "x-error-message": "Invalid username or password.",
+      "www-authenticate": "Bearer realm=\"Authentication required\", charset=\"UTF-8\""
+    },
+    "body": "Invalid username or password."
+  },
+  "gatedRefs": {
+    "url": "https://huggingface.co/api/models/meta-llama/Llama-3.1-8B/refs",
+    "status": 401,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "ratelimit": "\"api\";r=477;t=243",
+      "ratelimit-policy": "\"fixed window\";\"api\";q=500;w=300",
+      "x-error-code": "GatedRepo",
+      "x-error-message": "Access to model meta-llama/Llama-3.1-8B is restricted. You must have access to it and be authenticated to access it. Please log in.",
+      "www-authenticate": "Bearer realm=\"Authentication required\", charset=\"UTF-8\""
+    },
+    "body": "{\"error\":\"Access to model meta-llama/Llama-3.1-8B is restricted. You must have access to it and be authenticated to access it. Please log in.\"}"
+  },
+  "gatedFile": {
+    "url": "https://huggingface.co/meta-llama/Llama-3.1-8B/raw/main/README.md",
+    "status": 401,
+    "headers": {
+      "content-type": "text/plain; charset=utf-8",
+      "ratelimit": "\"resolvers\";r=2986;t=223",
+      "ratelimit-policy": "\"fixed window\";\"resolvers\";q=3000;w=300",
+      "x-error-code": "GatedRepo",
+      "x-error-message": "Access to model meta-llama/Llama-3.1-8B is restricted. You must have access to it and be authenticated to access it. Please log in.",
+      "www-authenticate": "Bearer realm=\"Authentication required\", charset=\"UTF-8\""
+    },
+    "body": "Access to model meta-llama/Llama-3.1-8B is restricted. You must have access to it and be authenticated to access it. Please log in."
+  },
+  "revisionNotFoundTree": {
+    "url": "https://huggingface.co/api/models/openai/whisper-large-v3-turbo/tree/nope?limit=2",
+    "status": 404,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "ratelimit": "\"api\";r=473;t=241",
+      "ratelimit-policy": "\"fixed window\";\"api\";q=500;w=300",
+      "x-error-code": "RevisionNotFound",
+      "x-error-message": "Invalid rev id: nope"
+    },
+    "body": "{\"error\":\"Invalid rev id: nope\"}"
+  },
+  "revisionNotFoundFile": {
+    "url": "https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/raw/nope/config.json",
+    "status": 404,
+    "headers": {
+      "content-type": "text/plain; charset=utf-8",
+      "ratelimit": "\"resolvers\";r=2995;t=294",
+      "ratelimit-policy": "\"fixed window\";\"resolvers\";q=3000;w=300",
+      "x-error-code": "RevisionNotFound",
+      "x-error-message": "Invalid rev id: nope"
+    },
+    "body": "Invalid rev id: nope"
+  },
+  "entryNotFoundTree": {
+    "url": "https://huggingface.co/api/models/openai/whisper-large-v3-turbo/tree/main/config.json",
+    "status": 404,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "ratelimit": "\"api\";r=397;t=118",
+      "ratelimit-policy": "\"fixed window\";\"api\";q=500;w=300",
+      "x-error-code": "EntryNotFound",
+      "x-error-message": "config.json does not exist on \"main\""
+    },
+    "body": "{\"error\":\"config.json does not exist on \\\"main\\\"\"}"
+  },
+  "entryNotFoundFile": {
+    "url": "https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/raw/main/onnx",
+    "status": 404,
+    "headers": {
+      "content-type": "text/plain; charset=utf-8",
+      "ratelimit": "\"resolvers\";r=2996;t=294",
+      "ratelimit-policy": "\"fixed window\";\"resolvers\";q=3000;w=300",
+      "x-error-code": "EntryNotFound",
+      "x-error-message": "Entry not found"
+    },
+    "body": "Entry not found"
+  },
+  "invalidSearchCursor": {
+    "url": "https://huggingface.co/api/models?limit=2&cursor=garbage",
+    "status": 400,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "ratelimit": "\"api\";r=429;t=168",
+      "ratelimit-policy": "\"fixed window\";\"api\";q=500;w=300",
+      "x-error-message": "Error parsing pagination cursor"
+    },
+    "body": "{\"error\":\"Error parsing pagination cursor\"}"
+  },
+  "invalidTreeCursor": {
+    "url": "https://huggingface.co/api/models/openai/whisper-large-v3-turbo/tree/main?limit=2&cursor=garbage",
+    "status": 400,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "ratelimit": "\"api\";r=396;t=118",
+      "ratelimit-policy": "\"fixed window\";\"api\";q=500;w=300",
+      "x-error-message": "Invalid cursor"
+    },
+    "body": "{\"error\":\"Invalid cursor\"}"
+  },
+  "treeCursorOfAnotherRepo": {
+    "url": "https://huggingface.co/api/models/openai-community/gpt2/tree/main?limit=3&cursor=ZXlKbWFXeGxYMjVoYldVaU9pSlNSVUZFVFVVdWJXUWlMQ0owY21WbFgyOXBaQ0k2SWpabU1UTTVOemxtTW1Nd01URmpNMkkxWVRCak4yTXpaRE0wTm1RelkyTXhabUV6TW1NM016TWlmUT09OjI%3D",
+    "status": 404,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "ratelimit": "\"api\";r=386;t=93",
+      "ratelimit-policy": "\"fixed window\";\"api\";q=500;w=300",
+      "x-error-code": "EntryNotFound",
+      "x-error-message": "undefined does not exist on \"main\""
+    },
+    "body": "{\"error\":\"undefined does not exist on \\\"main\\\"\"}"
+  },
+  "refusedParameter": {
+    "url": "https://huggingface.co/api/models?limit=1&sort=mainSize",
+    "status": 400,
+    "headers": {
+      "content-type": "application/json; charset=utf-8",
+      "ratelimit": "\"api\";r=442;t=170",
+      "ratelimit-policy": "\"fixed window\";\"api\";q=500;w=300",
+      "x-error-message": "Invalid sort parameter: mainSize is only supported for datasets"
+    },
+    "body": "{\"error\":\"Invalid sort parameter: mainSize is only supported for datasets\"}"
+  },
+  "renamedRepo": {
+    "url": "https://huggingface.co/api/models/gpt2?expand[]=downloads&expand[]=tags",
+    "status": 307,
+    "headers": {
+      "content-type": "text/plain; charset=utf-8",
+      "location": "/api/models/openai-community/gpt2?expand[]=downloads&expand[]=tags",
+      "ratelimit": "\"api\";r=408;t=136",
+      "ratelimit-policy": "\"fixed window\";\"api\";q=500;w=300"
+    },
+    "body": "Temporary Redirect. Redirecting to /api/models/openai-community/gpt2?expand[]=downloads&expand[]=tags"
+  }
+}

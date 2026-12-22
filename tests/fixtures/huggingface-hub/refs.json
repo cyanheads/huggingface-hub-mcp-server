@@ -1,0 +1,45 @@
+{
+  "tags": [
+    {
+      "name": "v1.0",
+      "ref": "refs/tags/v1.0",
+      "targetCommit": "042ac03070484d97ab32e6899e1c2b571b2e9c38"
+    },
+    {
+      "name": "release/2024-05",
+      "ref": "refs/tags/release/2024-05",
+      "targetCommit": "a181cbce2235822aadc22d8d5851e15525dde59e"
+    }
+  ],
+  "branches": [
+    {
+      "name": "main",
+      "ref": "refs/heads/main",
+      "targetCommit": "9bb295ddab0e05d785b879661af7260fed5140fc"
+    },
+    {
+      "name": "v1.4.0",
+      "ref": "refs/heads/v1.4.0",
+      "targetCommit": "9bb295ddab0e05d785b879661af7260fed5140fc"
+    },
+    {
+      "name": "all_domains",
+      "ref": "refs/heads/all_domains",
+      "targetCommit": "92cebbbeb6fc3380542237685e65e865e20fb0cc"
+    }
+  ],
+  "converts": [
+    {
+      "name": "parquet",
+      "ref": "refs/convert/parquet",
+      "targetCommit": "d444460ff46a21b96ed31d03254d032d8fd2ce7c"
+    }
+  ],
+  "pullRequests": [
+    {
+      "name": "92",
+      "ref": "refs/pr/92",
+      "targetCommit": "ae0ff2e118048e9b621224cb0bfeaefb1c9d10e0"
+    }
+  ]
+}

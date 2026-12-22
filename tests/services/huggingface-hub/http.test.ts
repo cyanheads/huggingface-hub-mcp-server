@@ -1,0 +1,1177 @@
+/**
+ * @fileoverview Tests for the one call site of huggingface.co, run over a scripted `fetch`: URL building, headers, redirects, the body limit, parsing, every row of the status table, retries and deadlines, pacing, cancellation, and the rule that sends a request again without `HF_TOKEN`. Expected values come from the Services section of docs/design.md.
+ * @module tests/services/huggingface-hub/http.test
+ */
+
+import { inspect } from 'node:util';
+import { z } from '@cyanheads/mcp-ts-core';
+import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
+import { createMockContext } from '@cyanheads/mcp-ts-core/testing';
+import { logger } from '@cyanheads/mcp-ts-core/utils';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  type AnswerReader,
+  buildHubUrl,
+  HubHttp,
+  type HubRequest,
+  readJson,
+} from '@/services/huggingface-hub/http.js';
+import { ModelSchema } from '@/services/huggingface-hub/schemas.js';
+import type { RepoRef } from '@/services/huggingface-hub/types.js';
+import errors from '../../fixtures/huggingface-hub/errors.json' with { type: 'json' };
+import {
+  FAKE_TOKEN,
+  hang,
+  type Reply,
+  scriptHub,
+  UNPRIVILEGED_IDENTITY,
+  unreachable,
+} from '../../helpers/hub-fetch.js';
+
+const hub = scriptHub();
+
+const NOW = new Date('2026-12-22T12:00:00Z');
+const MIB = 1024 * 1024;
+const WHOAMI = '/api/whoami-v2';
+
+const repo: RepoRef = { type: 'model', id: 'example-org/example-model' };
+
+const SEARCH: HubRequest = {
+  operation: 'model search',
+  quota: 'api',
+  segments: ['api', 'models'],
+  query: [['limit', '2']],
+};
+const SEARCH_PATH = '/api/models';
+
+const RECORD: HubRequest = {
+  operation: 'model record',
+  quota: 'api',
+  segments: ['api', 'models', 'example-org', 'example-model'],
+  target: { repo },
+};
+const RECORD_PATH = '/api/models/example-org/example-model';
+
+const TREE: HubRequest = {
+  operation: 'file list',
+  quota: 'api',
+  segments: ['api', 'models', 'example-org', 'example-model', 'tree', 'v2', 'onnx'],
+  target: { repo, path: 'onnx', revision: 'v2' },
+};
+const TREE_PATH = `${RECORD_PATH}/tree/v2/onnx`;
+
+const FILE: HubRequest = {
+  operation: 'file read',
+  quota: 'files',
+  segments: ['example-org', 'example-model', 'raw', 'v2', 'LICENSE'],
+  target: { repo, path: 'LICENSE', revision: 'v2' },
+};
+const FILE_PATH = '/example-org/example-model/raw/v2/LICENSE';
+
+const withCursor = (req: HubRequest): HubRequest => ({
+  ...req,
+  query: [...(req.query ?? []), ['cursor', 'abc']],
+});
+
+/** Reads a body as text. A request read with it never carries a token. */
+const asText: AnswerReader<string> = {
+  read: ({ body }) => new TextDecoder().decode(body),
+};
+
+/** Reads a search page the way the service does, with the header its cursor comes from. */
+const asPage = {
+  read: (answer) => ({
+    link: answer.headers.get('link'),
+    repos: readJson(answer, ModelSchema.array(), 'model search').map(
+      ({ id, private: isPrivate }) =>
+        isPrivate === undefined ? { id } : { id, private: isPrivate },
+    ),
+  }),
+  repositories: ({ repos }) => repos,
+} satisfies AnswerReader<{ link: string | null; repos: { id: string; private?: boolean }[] }>;
+
+const client = (token?: string) => new HubHttp({ token, version: '1.2.3' });
+
+/** A caller that never leaves. */
+const patient = createMockContext();
+
+const send = <T>(
+  http: HubHttp,
+  req: HubRequest,
+  reader: AnswerReader<T>,
+  signal?: AbortSignal,
+): Promise<T> =>
+  http
+    .request(req, reader, signal ? createMockContext({ signal }) : patient)
+    .then(({ value }) => value);
+
+/** What a promise was rejected with. Handled at once, so a later step of the clock does not find it unhandled. */
+const rejectionOf = (promise: Promise<unknown>): Promise<unknown> =>
+  promise.then(
+    (value) => {
+      throw new Error(`Expected a failure, got ${inspect(value)}`);
+    },
+    (error: unknown) => error,
+  );
+
+/** The error a request ends in, once the clock has passed the 30 seconds that every request is given. */
+async function failureOf(promise: Promise<unknown>): Promise<McpError> {
+  const rejection = rejectionOf(promise);
+  await vi.advanceTimersByTimeAsync(30_000);
+  const error = await rejection;
+  if (error instanceof McpError) return error;
+  throw error;
+}
+
+/** Lets everything that waits on no timer finish. */
+const settle = () => vi.advanceTimersByTimeAsync(0);
+
+const respond = (status: number, headers: Record<string, string> = {}, body = 'the Hub says no') =>
+  new Response(body, { status, headers });
+
+const recorded = (name: keyof typeof errors): Response =>
+  new Response(errors[name].body, {
+    status: errors[name].status,
+    headers: errors[name].headers as Record<string, string>,
+  });
+
+const redirectTo = (location: string) => respond(307, { location }, 'Temporary Redirect');
+
+const times = (count: number, reply: Reply): Reply[] =>
+  Array.from({ length: count }, (): Reply => reply);
+
+const ok = new Response('ok');
+
+/** Sends headers and part of a body, then nothing. The rest fails when the request is given up. */
+const stall: Reply = ({ signal }) =>
+  new Response(
+    new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('[{"id":'));
+        signal.addEventListener('abort', () => controller.error(signal.reason), { once: true });
+      },
+    }),
+  );
+
+beforeEach(() => {
+  vi.useFakeTimers({ now: NOW });
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
+describe('buildHubUrl', () => {
+  it('encodes each segment on its own, so the slash of a revision becomes %2F', () => {
+    expect(
+      buildHubUrl(['api', 'datasets', 'a', 'b', 'tree', 'refs/convert/parquet', 'default']).href,
+    ).toBe('https://huggingface.co/api/datasets/a/b/tree/refs%2Fconvert%2Fparquet/default');
+  });
+
+  it.each([
+    ['a question mark', 'what?.md', '/what%3F.md'],
+    ['a number sign', 'c#.md', '/c%23.md'],
+    ['a space', 'my file.md', '/my%20file.md'],
+    ['a percent sign, encoded dots included', '%2e%2e', '/%252e%252e'],
+    ['a backslash', 'a\\b', '/a%5Cb'],
+    ['text outside ASCII', String.fromCharCode(0xe9), '/%C3%A9'],
+    ['dots within a name', '..config', '/..config'],
+  ])('keeps %s inside its segment', (_case, segment, path) => {
+    expect(buildHubUrl([segment]).href).toBe(`https://huggingface.co${path}`);
+  });
+
+  it('appends the query in order, repeated names included', () => {
+    const query = [
+      ['filter', 'license:mit'],
+      ['filter', 'a&b=c'],
+      ['expand[]', 'tags'],
+    ] as const;
+    expect(buildHubUrl(['api', 'models'], query).href).toBe(
+      'https://huggingface.co/api/models?filter=license%3Amit&filter=a%26b%3Dc&expand%5B%5D=tags',
+    );
+  });
+
+  it.each([['..'], ['.']])('refuses the segment %j, which URL parsing would resolve', (segment) => {
+    expect(() => buildHubUrl(['api', 'models', segment, 'whoami-v2'])).toThrow(
+      expect.objectContaining({ code: JsonRpcErrorCode.InternalError }),
+    );
+  });
+
+  it('refuses before any request is sent', async () => {
+    const error = await failureOf(
+      send(client(), { ...FILE, segments: ['example-org', '..', 'raw'] }, asText),
+    );
+    expect(error.code).toBe(JsonRpcErrorCode.InternalError);
+    expect(hub.requests).toEqual([]);
+  });
+});
+
+describe('request headers', () => {
+  it.each([
+    ['API requests', RECORD, RECORD_PATH, 'application/json'],
+    ['cards and files', FILE, FILE_PATH, 'text/plain'],
+  ])('names this server and asks for the right type on %s', async (_case, req, path, accept) => {
+    hub.on(path, ok);
+    await send(client(), req, asText);
+    const [sent] = hub.requests;
+    expect(sent?.headers.get('user-agent')).toBe(
+      'huggingface-hub-mcp-server/1.2.3 (+https://github.com/cyanheads/huggingface-hub-mcp-server)',
+    );
+    expect(sent?.headers.get('accept')).toBe(accept);
+    expect(sent?.authorization).toBeUndefined();
+  });
+});
+
+describe('answers', () => {
+  it('returns what the reader made of the body, with the size of the body in bytes', async () => {
+    const body = `caf${String.fromCharCode(0xe9)}`;
+    hub.on(FILE_PATH, new Response(body));
+    expect(await client().request(FILE, asText, createMockContext())).toEqual({
+      sizeBytes: 5,
+      value: body,
+    });
+  });
+
+  it('gives the reader the response headers and the address', async () => {
+    hub.on(FILE_PATH, respond(200, { 'x-repo-commit': 'abc123' }, 'ok'));
+    const seen = await send(client(), FILE, {
+      read: ({ headers, url }) => [headers.get('x-repo-commit'), url.href],
+    });
+    expect(seen).toEqual(['abc123', `https://huggingface.co${FILE_PATH}`]);
+  });
+
+  it('reads an empty body', async () => {
+    hub.on(FILE_PATH, new Response(null));
+    expect(await send(client(), FILE, asText)).toBe('');
+  });
+});
+
+describe('redirects', () => {
+  const addressOf: AnswerReader<string> = { read: ({ url }) => url.href };
+
+  it('follows a renamed repository to its current address, query kept', async () => {
+    hub.on('/api/models/gpt2', recorded('renamedRepo'));
+    hub.on('/api/models/openai-community/gpt2', ok);
+    const req: HubRequest = {
+      ...RECORD,
+      segments: ['api', 'models', 'gpt2'],
+      query: [
+        ['expand[]', 'downloads'],
+        ['expand[]', 'tags'],
+      ],
+    };
+    const address = new URL(await send(client(), req, addressOf));
+    expect(address.origin + address.pathname).toBe(
+      'https://huggingface.co/api/models/openai-community/gpt2',
+    );
+    expect(hub.requests.map(({ query }) => query)).toEqual([req.query, req.query]);
+  });
+
+  it.each([
+    ['another site', 'https://elsewhere.example/model'],
+    ['a subdomain', 'https://cdn.huggingface.co/model'],
+    ['a name that starts like the Hub', 'https://huggingface.co.elsewhere.example/model'],
+    ['another port', 'https://huggingface.co:8443/model'],
+    ['plain HTTP', 'http://huggingface.co/model'],
+    ['another scheme', 'ftp://huggingface.co/model'],
+    ['no readable address', 'https://'],
+  ])('fails when it leads to %s, and sends nothing there', async (_case, location) => {
+    hub.on(RECORD_PATH, redirectTo(location));
+    const error = await failureOf(send(client(), RECORD, asText));
+    expect({ code: error.code, data: error.data }).toEqual({
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      data: { retryable: false },
+    });
+    expect(hub.requests.map(({ url }) => url)).toEqual([`https://huggingface.co${RECORD_PATH}`]);
+  });
+
+  it('classifies the answer of the address it ends on', async () => {
+    hub.on(RECORD_PATH, redirectTo('/api/models/example-org/moved'));
+    hub.on('/api/models/example-org/moved', respond(401));
+    const error = await failureOf(send(client(), RECORD, asText));
+    expect(error.data).toEqual({ reason: 'repo_not_found' });
+  });
+
+  it('follows five in a row', async () => {
+    hub.on(RECORD_PATH, ...times(5, redirectTo(RECORD_PATH)), ok);
+    await send(client(), RECORD, asText);
+    expect(hub.requests).toHaveLength(6);
+  });
+
+  it('gives up on a loop without trying it a second time', async () => {
+    hub.on(RECORD_PATH, ...times(6, redirectTo(RECORD_PATH)));
+    const error = await failureOf(send(client(), RECORD, asText));
+    expect(error.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+    expect(error.data).toEqual({ retryable: false });
+  });
+
+  it('keeps the token on a redirect within the Hub', async () => {
+    hub.on(WHOAMI, Response.json(UNPRIVILEGED_IDENTITY));
+    hub.on(SEARCH_PATH, redirectTo('/api/models-moved'));
+    hub.on('/api/models-moved', Response.json([]));
+    await send(client(FAKE_TOKEN), SEARCH, asPage);
+    expect(hub.requests.map(({ authorization }) => authorization)).toEqual(
+      times(3, ok).map(() => `Bearer ${FAKE_TOKEN}`),
+    );
+  });
+
+  it('never sends the token to another site', async () => {
+    hub.on(WHOAMI, Response.json(UNPRIVILEGED_IDENTITY));
+    hub.on(SEARCH_PATH, redirectTo('https://elsewhere.example/models'));
+    const error = await failureOf(send(client(FAKE_TOKEN), SEARCH, asPage));
+    expect(error.data).toEqual({ retryable: false });
+    expect(
+      hub.requests.map(({ authorization, url }) => [new URL(url).host, authorization]),
+    ).toEqual([
+      ['huggingface.co', `Bearer ${FAKE_TOKEN}`],
+      ['huggingface.co', `Bearer ${FAKE_TOKEN}`],
+    ]);
+  });
+});
+
+describe('the 16 MiB body limit', () => {
+  /** A body in chunks of 1 MiB, then `extra` bytes. */
+  const chunked =
+    (chunks: number, extra: number, cancel = (): void => undefined): Reply =>
+    () => {
+      let sent = 0;
+      return new Response(
+        new ReadableStream({
+          pull(controller) {
+            if (sent < chunks) controller.enqueue(new Uint8Array(MIB));
+            else if (sent === chunks && extra > 0) controller.enqueue(new Uint8Array(extra));
+            else controller.close();
+            sent += 1;
+          },
+          cancel,
+        }),
+      );
+    };
+
+  it('reads a body of exactly 16 MiB', async () => {
+    hub.on(FILE_PATH, chunked(16, 0));
+    expect(await send(client(), FILE, { read: ({ body }) => body.byteLength })).toBe(16_777_216);
+  });
+
+  it('refuses one byte more, once', async () => {
+    hub.on(FILE_PATH, chunked(16, 1));
+    const error = await failureOf(send(client(), FILE, asText));
+    expect(error.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+    expect(error.data).toEqual({ retryable: false });
+    expect(hub.requests).toHaveLength(1);
+  });
+
+  it('stops reading there instead of taking the rest in', async () => {
+    const cancelled = vi.fn();
+    hub.on(FILE_PATH, chunked(Number.POSITIVE_INFINITY, 0, cancelled));
+    const error = await failureOf(send(client(), FILE, asText));
+    expect(error.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+    expect(cancelled).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('parsing', () => {
+  const asSize: AnswerReader<number> = {
+    read: (answer) => readJson(answer, z.object({ size: z.number() }), 'folder size').size,
+  };
+
+  it.each([
+    ['an HTML page', '<!doctype html><title>Hugging Face</title>'],
+    ['JSON cut short', '{"size":'],
+    ['an empty body', ''],
+  ])('tries again after %s with status 200', async (_case, body) => {
+    hub.on(TREE_PATH, new Response(body), Response.json({ size: 7 }));
+    const size = send(client(), TREE, asSize);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await size).toBe(7);
+  });
+
+  it('fails as ServiceUnavailable when the second answer is not JSON either', async () => {
+    hub.on(TREE_PATH, ...times(2, new Response('<!doctype html>')));
+    const error = await failureOf(send(client(), TREE, asSize));
+    expect(error.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+    expect(error.message).toContain('folder size');
+    expect(error.message).not.toContain('doctype');
+  });
+
+  it.each([
+    ['a field of the wrong type', { size: 'large' }],
+    ['a missing field', {}],
+    ['null', null],
+  ])('does not try again after JSON with %s, and names the operation', async (_case, body) => {
+    hub.on(TREE_PATH, Response.json(body));
+    const error = await failureOf(send(client(), TREE, asSize));
+    expect(error.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+    expect(error.data).toEqual({ retryable: false });
+    expect(error.message).toContain('folder size');
+    expect(hub.requests).toHaveLength(1);
+  });
+});
+
+describe('status classification', () => {
+  const { NotFound, Forbidden, ValidationError, InternalError } = JsonRpcErrorCode;
+  const DISABLED = { 'x-error-message': 'Access to this resource is disabled.' };
+
+  /** One reason from the table, as the caller gets it. */
+  interface Row {
+    code: JsonRpcErrorCode;
+    from: () => Response;
+    name: string;
+    path: string;
+    reason: string;
+    req: HubRequest;
+  }
+
+  const rows: Row[] = [
+    {
+      name: '401 without a code on a repository request',
+      req: RECORD,
+      path: RECORD_PATH,
+      from: () => respond(401, { 'x-error-message': 'Invalid username or password.' }),
+      code: NotFound,
+      reason: 'repo_not_found',
+    },
+    {
+      name: '401 without a code on a file request, as recorded',
+      req: FILE,
+      path: FILE_PATH,
+      from: () => recorded('repoNotFound'),
+      code: NotFound,
+      reason: 'repo_not_found',
+    },
+    {
+      name: '401 RepoNotFound',
+      req: RECORD,
+      path: RECORD_PATH,
+      from: () => respond(401, { 'x-error-code': 'RepoNotFound' }),
+      code: NotFound,
+      reason: 'repo_not_found',
+    },
+    {
+      name: '404 RepoNotFound',
+      req: RECORD,
+      path: RECORD_PATH,
+      from: () => respond(404, { 'x-error-code': 'RepoNotFound' }),
+      code: NotFound,
+      reason: 'repo_not_found',
+    },
+    {
+      name: '401 GatedRepo on an API request, as recorded',
+      req: TREE,
+      path: TREE_PATH,
+      from: () => recorded('gatedRefs'),
+      code: Forbidden,
+      reason: 'repo_gated',
+    },
+    {
+      name: '401 GatedRepo on a file, as recorded',
+      req: FILE,
+      path: FILE_PATH,
+      from: () => recorded('gatedFile'),
+      code: Forbidden,
+      reason: 'repo_gated',
+    },
+    {
+      name: '403 GatedRepo',
+      req: FILE,
+      path: FILE_PATH,
+      from: () => respond(403, { 'x-error-code': 'GatedRepo' }),
+      code: Forbidden,
+      reason: 'repo_gated',
+    },
+    {
+      name: '403 with the disabled message and no code',
+      req: RECORD,
+      path: RECORD_PATH,
+      from: () => respond(403, DISABLED),
+      code: Forbidden,
+      reason: 'repo_disabled',
+    },
+    {
+      name: '403 with the disabled message beside a code',
+      req: RECORD,
+      path: RECORD_PATH,
+      from: () => respond(403, { ...DISABLED, 'x-error-code': 'GatedRepo' }),
+      code: Forbidden,
+      reason: 'repo_disabled',
+    },
+    {
+      name: '404 RevisionNotFound on a tree, as recorded',
+      req: TREE,
+      path: TREE_PATH,
+      from: () => recorded('revisionNotFoundTree'),
+      code: NotFound,
+      reason: 'revision_not_found',
+    },
+    {
+      name: '404 RevisionNotFound on a file, as recorded',
+      req: FILE,
+      path: FILE_PATH,
+      from: () => recorded('revisionNotFoundFile'),
+      code: NotFound,
+      reason: 'revision_not_found',
+    },
+    {
+      name: '404 RevisionNotFound on a request with a cursor',
+      req: withCursor(TREE),
+      path: TREE_PATH,
+      from: () => recorded('revisionNotFoundTree'),
+      code: NotFound,
+      reason: 'revision_not_found',
+    },
+    {
+      name: '400 on a search with a cursor, as recorded',
+      req: withCursor(SEARCH),
+      path: SEARCH_PATH,
+      from: () => recorded('invalidSearchCursor'),
+      code: ValidationError,
+      reason: 'invalid_cursor',
+    },
+    {
+      name: '400 on a tree with a cursor, as recorded',
+      req: withCursor(TREE),
+      path: TREE_PATH,
+      from: () => recorded('invalidTreeCursor'),
+      code: ValidationError,
+      reason: 'invalid_cursor',
+    },
+    {
+      name: '404 EntryNotFound on a tree with a cursor of another repository, as recorded',
+      req: withCursor(TREE),
+      path: TREE_PATH,
+      from: () => recorded('treeCursorOfAnotherRepo'),
+      code: ValidationError,
+      reason: 'invalid_cursor',
+    },
+    {
+      name: '404 EntryNotFound on a tree, as recorded',
+      req: TREE,
+      path: TREE_PATH,
+      from: () => recorded('entryNotFoundTree'),
+      code: NotFound,
+      reason: 'path_not_found',
+    },
+    {
+      name: '404 EntryNotFound on a file, as recorded',
+      req: FILE,
+      path: FILE_PATH,
+      from: () => recorded('entryNotFoundFile'),
+      code: NotFound,
+      reason: 'path_not_found',
+    },
+  ];
+
+  it.each(rows)('$name is $reason', async ({ req, path, from, code, reason }) => {
+    hub.on(path, from());
+    const error = await failureOf(send(client(), req, asText));
+    expect(error.code).toBe(code);
+    expect(error.data).toEqual({ reason });
+    // The Hub's own words stay out of the message, and the original error is kept as the cause.
+    expect(error.message).not.toContain(await from().text());
+    expect(error.cause).toBeInstanceOf(McpError);
+    expect(hub.requests).toHaveLength(1);
+  });
+
+  it('a 400 without a cursor is an InternalError, since the server built the request', async () => {
+    hub.on(SEARCH_PATH, recorded('refusedParameter'));
+    const error = await failureOf(send(client(), SEARCH, asText));
+    expect(error.code).toBe(InternalError);
+    expect(error.data?.reason).toBeUndefined();
+    expect(error.message).not.toContain('mainSize');
+    expect(hub.requests).toHaveLength(1);
+  });
+
+  it.each([
+    [408, JsonRpcErrorCode.Timeout],
+    [504, JsonRpcErrorCode.Timeout],
+    [500, JsonRpcErrorCode.ServiceUnavailable],
+    [502, JsonRpcErrorCode.ServiceUnavailable],
+    [503, JsonRpcErrorCode.ServiceUnavailable],
+    [599, JsonRpcErrorCode.ServiceUnavailable],
+  ])('a %i is tried again once and then fails with code %i', async (status, code) => {
+    hub.on(RECORD_PATH, ...times(2, respond(status)));
+    const error = await failureOf(send(client(), RECORD, asText));
+    expect(error.code).toBe(code);
+    expect(error.data?.reason).toBeUndefined();
+    expect(error.message).not.toContain('the Hub says no');
+    expect(hub.requests).toHaveLength(2);
+  });
+
+  it('a 501 is a ServiceUnavailable that is not tried again', async () => {
+    hub.on(RECORD_PATH, respond(501));
+    const error = await failureOf(send(client(), RECORD, asText));
+    expect(error.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+    expect(error.data).toEqual({ retryable: false });
+  });
+
+  it.each([
+    ['401 on a search', SEARCH, SEARCH_PATH, 401, JsonRpcErrorCode.Unauthorized],
+    ['403 with another message', RECORD, RECORD_PATH, 403, JsonRpcErrorCode.Forbidden],
+    ['404 without a code', RECORD, RECORD_PATH, 404, JsonRpcErrorCode.NotFound],
+    ['409', RECORD, RECORD_PATH, 409, JsonRpcErrorCode.Conflict],
+    ['410', RECORD, RECORD_PATH, 410, JsonRpcErrorCode.InvalidRequest],
+    ['422', RECORD, RECORD_PATH, 422, JsonRpcErrorCode.ValidationError],
+    ['425', RECORD, RECORD_PATH, 425, JsonRpcErrorCode.Timeout],
+  ])('anything else keeps the code of its status: %s', async (_case, req, path, status, code) => {
+    hub.on(path, respond(status, { 'x-error-message': 'words of the Hub' }));
+    const error = await failureOf(send(client(), req, asText));
+    expect(error.code).toBe(code);
+    expect(error.data).toEqual({ retryable: false });
+    expect(error.message).not.toContain('words of the Hub');
+    expect(hub.requests).toHaveLength(1);
+  });
+
+  it('says that a missing repository may also be private', async () => {
+    hub.on(RECORD_PATH, respond(401));
+    const { message } = await failureOf(send(client(), RECORD, asText));
+    expect(message).toContain('model example-org/example-model');
+    expect(message).toContain('missing');
+    expect(message).toContain('private');
+  });
+
+  it('names the path and the revision that were not found', async () => {
+    hub.on(FILE_PATH, recorded('entryNotFoundFile'));
+    const { message } = await failureOf(send(client(), FILE, asText));
+    expect(message).toContain('"LICENSE"');
+    expect(message).toContain('"v2"');
+  });
+});
+
+describe('429 and retryAfter', () => {
+  const RESETS_IN_118 = { ratelimit: '"api";r=0;t=118' };
+
+  it.each([
+    ['the RateLimit header', RESETS_IN_118, 118],
+    ['the RateLimit header before Retry-After', { ...RESETS_IN_118, 'retry-after': '40' }, 118],
+    ['Retry-After in seconds', { 'retry-after': '40' }, 40],
+    ['Retry-After as a date', { 'retry-after': 'Tue, 22 Dec 2026 12:01:30 GMT' }, 90],
+    ['Retry-After when RateLimit has no t', { ratelimit: '"api";r=0', 'retry-after': '40' }, 40],
+  ])('takes retryAfter from %s', async (_case, headers, retryAfter) => {
+    hub.on(RECORD_PATH, respond(429, headers));
+    const error = await failureOf(send(client(), RECORD, asText));
+    expect(error.code).toBe(JsonRpcErrorCode.RateLimited);
+    expect(error.data).toEqual({ reason: 'rate_limited', retryAfter });
+    expect(error.message).not.toContain('the Hub says no');
+    expect(hub.requests).toHaveLength(1);
+  });
+
+  it('takes retryAfter from its own cooldown when the Hub names no wait', async () => {
+    hub.on(RECORD_PATH, ...times(2, respond(429)));
+    const rejection = rejectionOf(send(client(), RECORD, asText));
+    // The first 429 closes the gate for the 2 s base, so the second attempt goes out then.
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(hub.requests).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(hub.requests).toHaveLength(2);
+    // The second in a row doubles it.
+    expect(await rejection).toMatchObject({
+      code: JsonRpcErrorCode.RateLimited,
+      data: { reason: 'rate_limited', retryAfter: 4 },
+    });
+  });
+
+  it('waits out a reset that is 10 seconds away, then tries again', async () => {
+    hub.on(RECORD_PATH, respond(429, { ratelimit: '"api";r=0;t=10' }), ok);
+    const answer = send(client(), RECORD, asText);
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(hub.requests).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await answer).toBe('ok');
+  });
+
+  it('does not wait for a reset that is 11 seconds away', async () => {
+    hub.on(RECORD_PATH, respond(429, { ratelimit: '"api";r=0;t=11' }));
+    const error = await failureOf(send(client(), RECORD, asText));
+    expect(error.data).toEqual({ reason: 'rate_limited', retryAfter: 11 });
+    expect(hub.requests).toHaveLength(1);
+  });
+
+  it('holds back the requests after it until the quota resets, on the same quota only', async () => {
+    const http = client();
+    hub.on(RECORD_PATH, respond(429, RESETS_IN_118));
+    const first = rejectionOf(send(http, RECORD, asText));
+    await settle();
+    expect(await first).toMatchObject({ data: { retryAfter: 118 } });
+
+    // Nothing is scripted for the tree, so sending the request would fail the test.
+    expect(await rejectionOf(send(http, TREE, asText))).toMatchObject({
+      code: JsonRpcErrorCode.RateLimited,
+      data: { reason: 'rate_limited', retryAfter: 118 },
+    });
+    hub.on(FILE_PATH, ok);
+    expect(await send(http, FILE, asText)).toBe('ok');
+
+    await vi.advanceTimersByTimeAsync(118_000);
+    hub.on(TREE_PATH, ok);
+    expect(await send(http, TREE, asText)).toBe('ok');
+  });
+});
+
+describe('retries and deadlines', () => {
+  it('tries again after a network error', async () => {
+    hub.on(RECORD_PATH, unreachable, ok);
+    const answer = send(client(), RECORD, asText);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await answer).toBe('ok');
+  });
+
+  it('fails as ServiceUnavailable after a second network error, in its own words', async () => {
+    hub.on(RECORD_PATH, unreachable, unreachable);
+    const error = await failureOf(send(client(), RECORD, asText));
+    expect(error.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+    expect(error.message).toContain('model record');
+    expect(error.message).not.toContain('fetch failed');
+  });
+
+  it.each([408, 500, 503])('answers with the second attempt after a %i', async (status) => {
+    hub.on(RECORD_PATH, respond(status), ok);
+    const answer = send(client(), RECORD, asText);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await answer).toBe('ok');
+  });
+
+  it.each([
+    ['no answer', hang],
+    ['a body that stops halfway', stall],
+  ])('gives an attempt 15 seconds, then tries again: %s', async (_case, reply) => {
+    hub.on(RECORD_PATH, reply, ok);
+    const answer = send(client(), RECORD, asText);
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(hub.requests).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1_001);
+    expect(hub.requests).toHaveLength(2);
+    expect(await answer).toBe('ok');
+  });
+
+  it('gives a request 30 seconds in total', async () => {
+    hub.on(RECORD_PATH, hang, hang);
+    const settled = vi.fn();
+    const rejection = rejectionOf(send(client(), RECORD, asText));
+    void rejection.then(settled);
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(settled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await rejection).toMatchObject({ code: JsonRpcErrorCode.Timeout });
+    expect(hub.requests).toHaveLength(2);
+  });
+});
+
+describe('cancellation', () => {
+  const reason = new Error('the caller went away');
+
+  it('sends nothing for a caller that has already left', async () => {
+    const rejection = rejectionOf(send(client(), RECORD, asText, AbortSignal.abort(reason)));
+    expect(await rejection).toBe(reason);
+    expect(hub.requests).toEqual([]);
+  });
+
+  it('stops a request in flight and does not try it again', async () => {
+    const caller = new AbortController();
+    hub.on(RECORD_PATH, hang);
+    const rejection = rejectionOf(send(client(), RECORD, asText, caller.signal));
+    await settle();
+    caller.abort(reason);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await rejection).toMatchObject({ code: JsonRpcErrorCode.RequestCancelled });
+    expect(hub.requests).toHaveLength(1);
+  });
+
+  it('stops a body in flight', async () => {
+    const caller = new AbortController();
+    hub.on(RECORD_PATH, stall);
+    const rejection = rejectionOf(send(client(), RECORD, asText, caller.signal));
+    await settle();
+    caller.abort(reason);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await rejection).toMatchObject({ code: JsonRpcErrorCode.RequestCancelled });
+    expect(hub.requests).toHaveLength(1);
+  });
+
+  it('stops between two attempts, with the reason of the caller', async () => {
+    const caller = new AbortController();
+    hub.on(RECORD_PATH, respond(503));
+    const rejection = rejectionOf(send(client(), RECORD, asText, caller.signal));
+    await vi.advanceTimersByTimeAsync(100);
+    caller.abort(reason);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await rejection).toBe(reason);
+    expect(hub.requests).toHaveLength(1);
+  });
+
+  it('leaves the queue, with the reason of the caller', async () => {
+    const http = client();
+    const holding = new AbortController();
+    const caller = new AbortController();
+    hub.on(RECORD_PATH, ...times(4, hang));
+    const held = Promise.allSettled(
+      times(4, hang).map(() => send(http, RECORD, asText, holding.signal)),
+    );
+    const rejection = rejectionOf(send(http, TREE, asText, caller.signal));
+    await settle();
+    caller.abort(reason);
+    expect(await rejection).toBe(reason);
+    holding.abort();
+    await held;
+    expect(hub.requests).toHaveLength(4);
+  });
+});
+
+describe('pacing', () => {
+  /** Each quota: how a request spends it, and its limits per 30 and per 300 seconds. */
+  const quotas = [
+    {
+      name: 'API requests without a token',
+      req: SEARCH,
+      path: SEARCH_PATH,
+      perHalfMinute: 60,
+      perWindow: 480,
+      token: undefined,
+    },
+    {
+      name: 'API requests with the token',
+      req: SEARCH,
+      path: SEARCH_PATH,
+      perHalfMinute: 120,
+      perWindow: 960,
+      token: FAKE_TOKEN,
+    },
+    {
+      name: 'cards and files',
+      req: FILE,
+      path: FILE_PATH,
+      perHalfMinute: 300,
+      perWindow: 2_900,
+      token: undefined,
+    },
+  ];
+
+  const page = Response.json([]);
+
+  describe.each(quotas)('$name', ({ req, path, perHalfMinute, perWindow, token }) => {
+    const ask = (http: HubHttp): Promise<unknown> =>
+      token === undefined ? send(http, req, asText) : send(http, req, asPage);
+
+    async function start(): Promise<HubHttp> {
+      if (token !== undefined) hub.on(WHOAMI, Response.json(UNPRIVILEGED_IDENTITY));
+      return client(token);
+    }
+
+    async function spend(http: HubHttp, count: number): Promise<void> {
+      hub.on(path, ...times(count, page));
+      for (let sent = 0; sent < count; sent += 1) await ask(http);
+    }
+
+    it(`sheds request ${perHalfMinute + 1} within 30 seconds, without sending or retrying it`, async () => {
+      const http = await start();
+      await spend(http, perHalfMinute);
+      const sent = hub.requests.length;
+      const error = await failureOf(ask(http));
+      expect(error.code).toBe(JsonRpcErrorCode.RateLimited);
+      expect(error.data).toEqual({ reason: 'rate_limited', retryAfter: 30 });
+      expect(hub.requests).toHaveLength(sent);
+    });
+
+    it(`sheds request ${perWindow + 1} within 300 seconds`, async () => {
+      const http = await start();
+      let elapsedS = 0;
+      for (let left = perWindow; left > 0; left -= perHalfMinute) {
+        if (left < perWindow) {
+          await vi.advanceTimersByTimeAsync(30_000);
+          elapsedS += 30;
+        }
+        await spend(http, Math.min(left, perHalfMinute));
+      }
+      // The first requests leave the long window 300 seconds after they were sent.
+      expect(await rejectionOf(ask(http))).toMatchObject({
+        data: { reason: 'rate_limited', retryAfter: 300 - elapsedS },
+      });
+    });
+  });
+
+  it('queues a request that can go out within 10 seconds and sheds one that cannot', async () => {
+    const http = client();
+    hub.on(SEARCH_PATH, ...times(60, page));
+    for (let sent = 0; sent < 60; sent += 1) await send(http, SEARCH, asText);
+
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(await rejectionOf(send(http, TREE, asText))).toMatchObject({
+      data: { reason: 'rate_limited', retryAfter: 11 },
+    });
+
+    await vi.advanceTimersByTimeAsync(1);
+    const queued = send(http, TREE, asText);
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(hub.requests).toHaveLength(60);
+    hub.on(TREE_PATH, ok);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await queued).toBe('ok');
+  });
+
+  it('lets a file request through when the API quota is spent', async () => {
+    const http = client();
+    hub.on(SEARCH_PATH, ...times(60, page));
+    for (let sent = 0; sent < 60; sent += 1) await send(http, SEARCH, asText);
+    hub.on(FILE_PATH, ok);
+    expect(await send(http, FILE, asText)).toBe('ok');
+  });
+
+  it('has at most four requests of a quota in flight', async () => {
+    const http = client();
+    const open: ((response: Response) => void)[] = [];
+    const held: Reply = () => new Promise<Response>((resolve) => open.push(resolve));
+    hub.on(RECORD_PATH, ...times(6, held));
+    hub.on(FILE_PATH, ok);
+
+    const answers = Promise.all(times(6, held).map(() => send(http, RECORD, asText)));
+    await settle();
+    expect(hub.requests).toHaveLength(4);
+    expect(await send(http, FILE, asText)).toBe('ok');
+
+    open[0]?.(new Response('first'));
+    await settle();
+    expect(hub.requests.filter(({ path }) => path === RECORD_PATH)).toHaveLength(5);
+    for (const resolve of open) resolve(new Response('later'));
+    await settle();
+    for (const resolve of open) resolve(new Response('last'));
+    expect(await answers).toEqual(['first', 'later', 'later', 'later', 'later', 'last']);
+  });
+
+  it('sheds a request that finds no free slot in 10 seconds, without sending it', async () => {
+    const http = client();
+    const holding = new AbortController();
+    hub.on(RECORD_PATH, ...times(4, hang));
+    const held = Promise.allSettled(
+      times(4, hang).map(() => send(http, RECORD, asText, holding.signal)),
+    );
+    const rejection = rejectionOf(send(http, TREE, asText));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await rejection).toMatchObject({
+      code: JsonRpcErrorCode.RateLimited,
+      data: { reason: 'rate_limited', retryAfter: 10 },
+    });
+    holding.abort();
+    await held;
+    expect(hub.requests).toHaveLength(4);
+  });
+
+  it('rejects what is still queued when it is disposed, and everything after', async () => {
+    const http = client();
+    const holding = new AbortController();
+    hub.on(RECORD_PATH, ...times(4, hang));
+    const held = Promise.allSettled(
+      times(4, hang).map(() => send(http, RECORD, asText, holding.signal)),
+    );
+    const queued = rejectionOf(send(http, TREE, asText));
+    await settle();
+    http.dispose();
+    expect(await queued).toMatchObject({ code: JsonRpcErrorCode.RequestCancelled });
+    expect(await rejectionOf(send(http, FILE, asText))).toMatchObject({
+      code: JsonRpcErrorCode.RequestCancelled,
+    });
+    holding.abort();
+    await held;
+  });
+});
+
+describe('requests that carry HF_TOKEN', () => {
+  const BEARER = `Bearer ${FAKE_TOKEN}`;
+  const acceptToken = () => hub.on(WHOAMI, Response.json(UNPRIVILEGED_IDENTITY));
+  /** Each request so far, as its path and whether it carried the token. */
+  const trail = () =>
+    hub.requests.map(({ authorization, path }) => [path, authorization === BEARER]);
+
+  const publicModel = { id: 'example-org/public', private: false };
+
+  it('checks the token first, then sends it', async () => {
+    acceptToken();
+    hub.on(SEARCH_PATH, Response.json([publicModel]));
+    const { repos } = await send(client(FAKE_TOKEN), SEARCH, asPage);
+    expect(repos).toEqual([publicModel]);
+    expect(trail()).toEqual([
+      [WHOAMI, true],
+      [SEARCH_PATH, true],
+    ]);
+  });
+
+  it('neither checks nor sends it when the reader does not list the repositories', async () => {
+    const http = client(FAKE_TOKEN);
+    hub.on(SEARCH_PATH, Response.json([publicModel]));
+    hub.on(FILE_PATH, ok);
+    await send(http, SEARCH, asText);
+    await send(http, FILE, asText);
+    expect(trail()).toEqual([
+      [SEARCH_PATH, false],
+      [FILE_PATH, false],
+    ]);
+  });
+
+  describe('an answer that shows private access', () => {
+    const next = (cursor: string) => ({
+      headers: { link: `<https://huggingface.co/api/models?cursor=${cursor}>; rel="next"` },
+    });
+    const page = (repos: object[], cursor: string) => Response.json(repos, next(cursor));
+
+    it.each([
+      ['a private repository', page([{ id: 'example-user/secret', private: true }], 'T')],
+      ['a repository without the flag', page([{ id: 'example-user/secret' }], 'T')],
+      ['a flag that is null', page([{ id: 'example-user/secret', private: null }], 'T')],
+      [
+        'a private repository after public ones',
+        page([publicModel, publicModel, { id: 'example-user/secret', private: true }], 'T'),
+      ],
+      ['a 401', respond(401)],
+      ['a 403', respond(403)],
+      ['a 401 GatedRepo', respond(401, { 'x-error-code': 'GatedRepo' })],
+    ])('is replaced by the keyless one: %s', async (_case, withToken) => {
+      acceptToken();
+      hub.on(SEARCH_PATH, withToken, page([publicModel], 'K'));
+      const answer = await send(client(FAKE_TOKEN), SEARCH, asPage);
+      expect(answer).toEqual({ link: next('K').headers.link, repos: [publicModel] });
+      expect(trail()).toEqual([
+        [WHOAMI, true],
+        [SEARCH_PATH, true],
+        [SEARCH_PATH, false],
+      ]);
+      const [, first, second] = hub.requests;
+      expect(second?.url).toBe(first?.url);
+    });
+
+    it('is replaced by the keyless error when the Hub refuses that too', async () => {
+      acceptToken();
+      hub.on(RECORD_PATH, respond(401), respond(401));
+      const error = await failureOf(
+        send(client(FAKE_TOKEN), RECORD, { read: () => [], repositories: () => [] }),
+      );
+      expect(error.data).toEqual({ reason: 'repo_not_found' });
+      expect(trail()).toEqual([
+        [WHOAMI, true],
+        [RECORD_PATH, true],
+        [RECORD_PATH, false],
+      ]);
+    });
+
+    it('is replaced on the keyless quota, which a 429 on the repeat closes', async () => {
+      const http = client(FAKE_TOKEN);
+      acceptToken();
+      hub.on(SEARCH_PATH, respond(401), respond(429, { ratelimit: '"api";r=0;t=118' }));
+      const spent = { data: { reason: 'rate_limited', retryAfter: 118 } };
+      expect(await rejectionOf(send(http, SEARCH, asPage))).toMatchObject(spent);
+      // Nothing is scripted for the tree, so sending the request would fail the test.
+      expect(await rejectionOf(send(http, TREE, asText))).toMatchObject(spent);
+    });
+
+    it('ends the use of the token for the requests that follow', async () => {
+      const http = client(FAKE_TOKEN);
+      acceptToken();
+      hub.on(SEARCH_PATH, respond(401), ...times(2, Response.json([publicModel])));
+      await send(http, SEARCH, asPage);
+      await send(http, SEARCH, asPage);
+      expect(trail().slice(2)).toEqual([
+        [SEARCH_PATH, false],
+        [SEARCH_PATH, false],
+      ]);
+    });
+  });
+
+  it('keeps its own error for any other failure', async () => {
+    acceptToken();
+    hub.on(RECORD_PATH, respond(404, { 'x-error-code': 'RepoNotFound' }));
+    const error = await failureOf(
+      send(client(FAKE_TOKEN), RECORD, { read: () => [], repositories: () => [] }),
+    );
+    expect(error.data).toEqual({ reason: 'repo_not_found' });
+    expect(trail()).toHaveLength(2);
+  });
+
+  it('draws on another quota than the requests without it', async () => {
+    const http = client(FAKE_TOKEN);
+    acceptToken();
+    hub.on(SEARCH_PATH, respond(429, { ratelimit: '"api";r=0;t=200' }));
+    const error = await rejectionOf(send(http, SEARCH, asPage));
+    expect(error).toMatchObject({ data: { reason: 'rate_limited', retryAfter: 200 } });
+    hub.on(TREE_PATH, ok);
+    expect(await send(http, TREE, asText)).toBe('ok');
+  });
+
+  it('holds back no keyless request when the check itself is answered with a 429', async () => {
+    hub.on(WHOAMI, respond(429, { ratelimit: '"api";r=0;t=200' }));
+    hub.on(SEARCH_PATH, Response.json([publicModel]));
+    await send(client(FAKE_TOKEN), SEARCH, asPage);
+    expect(trail()).toEqual([
+      [WHOAMI, true],
+      [SEARCH_PATH, false],
+    ]);
+  });
+
+  it('goes out without the token when the check has no answer after 15 seconds', async () => {
+    hub.on(WHOAMI, hang);
+    hub.on(SEARCH_PATH, Response.json([publicModel]));
+    const answer = send(client(FAKE_TOKEN), SEARCH, asPage);
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(trail()).toEqual([[WHOAMI, true]]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await answer).repos).toEqual([publicModel]);
+    expect(trail()).toEqual([
+      [WHOAMI, true],
+      [SEARCH_PATH, false],
+    ]);
+  });
+
+  it('never shows the token in an error or a log record', async () => {
+    const records: unknown[] = [];
+    for (const level of [
+      'debug',
+      'info',
+      'notice',
+      'warning',
+      'error',
+      'crit',
+      'alert',
+      'emerg',
+    ] as const) {
+      vi.spyOn(logger, level).mockImplementation((...args: unknown[]) => {
+        records.push(args);
+      });
+    }
+    const ctx = createMockContext();
+    const seen: unknown[] = [];
+    /** Runs one search on a fresh client whose check and search answer as given. */
+    const run = async (check: Reply, ...answers: Reply[]) => {
+      hub.on(WHOAMI, check);
+      hub.on(SEARCH_PATH, ...answers);
+      const outcome = client(FAKE_TOKEN)
+        .request(SEARCH, asPage, ctx)
+        .catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(30_000);
+      seen.push(await outcome);
+    };
+    const accepted = Response.json(UNPRIVILEGED_IDENTITY);
+    const empty = Response.json([]);
+
+    await run(accepted, empty);
+    await run(accepted, respond(500), respond(500));
+    await run(accepted, unreachable, unreachable);
+    await run(accepted, hang, hang);
+    await run(accepted, respond(429, { 'retry-after': '60' }));
+    await run(accepted, respond(401), respond(401));
+    await run(accepted, Response.json([{ id: 'a/b', private: true }]), empty);
+    await run(accepted, new Response('not JSON'), new Response('not JSON'));
+    await run(respond(401), empty);
+    await run(respond(500), empty);
+    await run(unreachable, empty);
+    await run(Response.json({ auth: { accessToken: { role: 'write' } } }), empty);
+
+    // Without records to look through, the search below would pass for the wrong reason.
+    expect(records.length).toBeGreaterThan(20);
+    expect(seen.filter((outcome) => outcome instanceof McpError)).toHaveLength(6);
+    const everything = inspect([records, seen, ctx.log], {
+      depth: Number.POSITIVE_INFINITY,
+      maxArrayLength: null,
+      maxStringLength: null,
+      showHidden: true,
+    });
+    expect(everything).toContain('model search');
+    expect(everything).not.toContain(FAKE_TOKEN);
+  });
+});

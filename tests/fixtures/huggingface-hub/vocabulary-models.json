@@ -1,0 +1,80 @@
+{
+  "pipeline_tag": [
+    {
+      "id": "text-classification",
+      "label": "Text Classification",
+      "type": "pipeline_tag",
+      "subType": "nlp"
+    },
+    {
+      "id": "text-generation",
+      "label": "Text Generation",
+      "type": "pipeline_tag",
+      "subType": "nlp"
+    },
+    { "id": "fill-mask", "label": "Fill-Mask", "type": "pipeline_tag", "subType": "nlp" },
+    {
+      "id": "text-to-speech",
+      "label": "Text-to-Speech",
+      "type": "pipeline_tag",
+      "subType": "audio"
+    },
+    {
+      "id": "automatic-speech-recognition",
+      "label": "Automatic Speech Recognition",
+      "type": "pipeline_tag",
+      "subType": "audio"
+    },
+    {
+      "id": "image-classification",
+      "label": "Image Classification",
+      "type": "pipeline_tag",
+      "subType": "cv"
+    },
+    { "id": "robotics", "label": "Robotics", "type": "pipeline_tag", "subType": "rl" },
+    {
+      "id": "tabular-classification",
+      "label": "Tabular Classification",
+      "type": "pipeline_tag",
+      "subType": "tabular"
+    },
+    {
+      "id": "image-text-to-text",
+      "label": "Image-Text-to-Text",
+      "type": "pipeline_tag",
+      "subType": "multimodal"
+    }
+  ],
+  "library": [
+    { "id": "pytorch", "label": "PyTorch", "type": "library" },
+    { "id": "safetensors", "label": "Safetensors", "type": "library" },
+    { "id": "transformers", "label": "Transformers", "type": "library" },
+    { "id": "gguf", "label": "GGUF", "type": "library" },
+    { "id": "sentence-transformers", "label": "sentence-transformers", "type": "library" }
+  ],
+  "license": [
+    { "id": "license:apache-2.0", "label": "apache-2.0", "type": "license" },
+    { "id": "license:mit", "label": "mit", "type": "license" },
+    { "id": "license:other", "label": "other", "type": "license" },
+    { "id": "license:cc-by-4.0", "label": "cc-by-4.0", "type": "license" },
+    { "id": "license:llama3.1", "label": "llama3.1", "type": "license" },
+    { "id": "license: apache-2.0", "label": " apache-2.0", "type": "license" }
+  ],
+  "language": [
+    { "id": "en", "label": "English", "type": "language" },
+    { "id": "zh", "label": "Chinese", "type": "language" },
+    { "id": "de", "label": "German", "type": "language" },
+    { "id": "ja", "label": "Japanese", "type": "language" },
+    { "id": "no", "label": "Norwegian", "type": "language" },
+    { "id": "eng", "label": "English", "type": "language" },
+    { "id": "mi", "label": "Māori", "type": "language" },
+    { "id": "nb", "label": "Norwegian Bokmål", "type": "language" },
+    { "id": "deu", "label": "German", "type": "language" },
+    { "id": "jpn", "label": "Japanese", "type": "language" }
+  ],
+  "other": [
+    { "id": "moe", "label": "Mixture of Experts", "type": "other", "clickable": true },
+    { "id": "4-bit", "label": "4-bit precision", "type": "other", "clickable": true },
+    { "id": "custom_code", "label": "custom_code", "type": "other", "clickable": true }
+  ]
+}

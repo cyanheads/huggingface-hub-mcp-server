@@ -1,0 +1,56 @@
+[
+  {
+    "type": "directory",
+    "oid": "0402549d81f2f6833217bab9e730895016440854",
+    "size": 0,
+    "path": "tasks/example-task/environment/tools/servers/calendar/packages/example-shared/packages/testkit/examples"
+  },
+  {
+    "type": "directory",
+    "oid": "4d618bb6707b76cb4c70b601c6258350b3ea48e7",
+    "size": 0,
+    "path": "tasks/example-task/environment/tools/servers/calendar/packages/example-shared/packages/testkit/testkit"
+  },
+  {
+    "type": "directory",
+    "oid": "a7e095341624595204d86e345076995a89f7d7fe",
+    "size": 0,
+    "path": "tasks/example-task/environment/tools/servers/calendar/packages/example-shared/packages/testkit/testkit/core"
+  },
+  {
+    "type": "file",
+    "oid": "63d5cdc88c67e230d5a4031006883f5e33440119",
+    "size": 5810,
+    "path": "tasks/example-task/environment/tools/servers/calendar/packages/example-shared/packages/testkit/examples/quickstart_test.py"
+  },
+  {
+    "type": "file",
+    "oid": "3b3fb8b92f2e5488175682a6468f5ee6f1cf7563",
+    "size": 1287,
+    "path": "tasks/example-task/environment/tools/servers/calendar/packages/example-shared/packages/testkit/testkit/__init__.py"
+  },
+  {
+    "type": "file",
+    "oid": "5190eaf2c4c0a7aff6e6b09ea42ff3de9d1e9e88",
+    "size": 264,
+    "path": "tasks/example-task/environment/tools/servers/calendar/packages/example-shared/packages/testkit/testkit/core/__init__.py"
+  },
+  {
+    "type": "file",
+    "oid": "98c9893485074f9f3e5c8341285b4db3ccce8f14",
+    "size": 2596,
+    "path": "tasks/example-task/environment/tools/servers/calendar/packages/example-shared/packages/testkit/testkit/core/models.py"
+  },
+  {
+    "type": "file",
+    "oid": "46375e552aa4e64e377e350269fa225b6233e5f5",
+    "size": 1945,
+    "path": "tasks/example-task/environment/tools/servers/calendar/packages/example-shared/packages/testkit/pyproject.toml"
+  },
+  {
+    "type": "file",
+    "oid": "6038a05b35912cba45248a0b8b136d391394292f",
+    "size": 53388,
+    "path": "tasks/example-task/environment/tools/servers/calendar/packages/example-shared/packages/testkit/uv.lock"
+  }
+]

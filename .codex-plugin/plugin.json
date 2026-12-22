@@ -1,7 +1,7 @@
 {
   "name": "huggingface-hub-mcp-server",
   "version": "0.1.0",
-  "description": "Search Hugging Face models, datasets, and Spaces by task, library, or license; read repository metadata, file trees, and commit history via MCP. STDIO or Streamable HTTP.",
+  "description": "Search Hugging Face models, datasets, and Spaces by task, library, or license; read repository metadata, model and dataset cards, and files via MCP. STDIO or Streamable HTTP.",
   "author": {
     "name": "cyanheads",
     "email": "casey@caseyjhand.com",
@@ -22,8 +22,8 @@
   "mcpServers": "./.codex-plugin/mcp.json",
   "interface": {
     "displayName": "huggingface-hub-mcp-server",
-    "shortDescription": "Search Hugging Face models, datasets, and Spaces; read repository metadata, files, and history.",
-    "longDescription": "Search Hugging Face models, datasets, and Spaces by task, library, or license; read repository metadata, file trees, and commit history via MCP. STDIO or Streamable HTTP.",
+    "shortDescription": "Search Hugging Face models, datasets, and Spaces; read repository metadata, cards, and files.",
+    "longDescription": "Search Hugging Face models, datasets, and Spaces by task, library, or license; read repository metadata, model and dataset cards, and files via MCP. STDIO or Streamable HTTP.",
     "developerName": "cyanheads",
     "category": "research",
     "capabilities": [

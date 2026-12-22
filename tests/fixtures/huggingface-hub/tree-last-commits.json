@@ -1,0 +1,41 @@
+[
+  {
+    "type": "directory",
+    "oid": "5ee7f18fc68fbf6098efcaea6871c72a8c223708",
+    "size": 0,
+    "path": "original",
+    "lastCommit": {
+      "id": "a188f8abd1fd5ee2e60fc5a812a8655217c84133",
+      "title": "Upload original/tokenizer.model with huggingface_hub",
+      "date": "2024-07-22T08:08:00.000Z"
+    }
+  },
+  {
+    "type": "file",
+    "oid": "0bbe30273338d7e19f779c1343808e32617e64d1",
+    "size": 21196,
+    "path": "README.md",
+    "lastCommit": {
+      "id": "41f01f3fe87f28c78e2fbf8b568835947dd65ed9",
+      "title": "Update README.md (#18)",
+      "date": "2024-10-04T14:51:11.000Z"
+    }
+  },
+  {
+    "type": "file",
+    "oid": "d31c58c2bcd43b726463567df91f9a2b0581dd8e",
+    "size": 1617824864,
+    "lfs": {
+      "oid": "542566a422ae4f3fd23f1ba11add198fca01bbf82e66e6a2857b3f608b1eb9d1",
+      "size": 1617824864,
+      "pointerSize": 135
+    },
+    "xetHash": "6d3332ff3e0ecf1b73a32ee9e022197ae23790a5e18f44811a317def38eef4a6",
+    "path": "model.safetensors",
+    "lastCommit": {
+      "id": "57d207fdeb9f44fffde0a0fd30f2cd792df93de5",
+      "title": "Upload WhisperForConditionalGeneration",
+      "date": "2024-10-01T08:00:34.000Z"
+    }
+  }
+]
