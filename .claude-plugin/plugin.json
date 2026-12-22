@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
+  "name": "huggingface-hub-mcp-server",
+  "version": "0.1.0",
+  "description": "Search Hugging Face models, datasets, and Spaces by task, library, or license; read repository metadata, file trees, and commit history via MCP. STDIO or Streamable HTTP.",
+  "author": {
+    "name": "cyanheads",
+    "email": "casey@caseyjhand.com",
+    "url": "https://github.com/cyanheads"
+  },
+  "homepage": "https://github.com/cyanheads/huggingface-hub-mcp-server#readme",
+  "repository": "https://github.com/cyanheads/huggingface-hub-mcp-server",
+  "license": "Apache-2.0",
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "huggingface",
+    "machine-learning",
+    "models",
+    "datasets"
+  ],
+  "mcpServers": {
+    "huggingface-hub-mcp-server": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@cyanheads/huggingface-hub-mcp-server"
+      ],
+      "env": {
+        "MCP_TRANSPORT_TYPE": "stdio"
+      }
+    }
+  }
+}

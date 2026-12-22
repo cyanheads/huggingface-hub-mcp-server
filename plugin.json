@@ -1,0 +1,32 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "huggingface-hub-mcp-server",
+  "version": "0.1.0",
+  "description": "Search Hugging Face models, datasets, and Spaces by task, library, or license; read repository metadata, file trees, and commit history via MCP. STDIO or Streamable HTTP.",
+  "author": {
+    "name": "Casey Hand",
+    "email": "casey@caseyjhand.com",
+    "url": "https://caseyjhand.com"
+  },
+  "homepage": "https://github.com/cyanheads/huggingface-hub-mcp-server#readme",
+  "repository": "https://github.com/cyanheads/huggingface-hub-mcp-server",
+  "license": "Apache-2.0",
+  "keywords": [
+    "huggingface",
+    "hugging-face",
+    "machine-learning",
+    "models",
+    "datasets",
+    "spaces",
+    "model-registry",
+    "license",
+    "mcp",
+    "model-context-protocol",
+    "mcp-server",
+    "typescript",
+    "bun",
+    "stdio",
+    "streamable-http",
+    "ai-agent"
+  ]
+}
