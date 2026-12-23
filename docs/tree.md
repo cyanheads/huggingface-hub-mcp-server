@@ -1,6 +1,6 @@
 # huggingface-hub-mcp-server - Directory Structure
 
-Generated on: 2026-12-22 16:38:25
+Generated on: 2026-12-23 00:22:32
 
 ```text
 huggingface-hub-mcp-server/
@@ -155,18 +155,23 @@ huggingface-hub-mcp-server/
 │   │       │   └── search-spaces.tool.ts
 │   │       ├── count-limit.ts
 │   │       ├── cursor.ts
+│   │       ├── evaluation.ts
+│   │       ├── name-checks.ts
 │   │       ├── notices.ts
+│   │       ├── optional-read.ts
 │   │       ├── render.ts
 │   │       └── schema-helpers.ts
 │   ├── services/
 │   │   └── huggingface-hub/
 │   │       ├── cache.ts
 │   │       ├── card.ts
+│   │       ├── evaluation.ts
 │   │       ├── http.ts
 │   │       ├── hub-service.ts
 │   │       ├── hub-token.ts
 │   │       ├── identifiers.ts
 │   │       ├── normalize.ts
+│   │       ├── plain-text.ts
 │   │       ├── schemas.ts
 │   │       ├── text-file.ts
 │   │       ├── types.ts
@@ -180,7 +185,9 @@ huggingface-hub-mcp-server/
 │   │       ├── card-long.md
 │   │       ├── card-short.md
 │   │       ├── errors.json
+│   │       ├── evaluation-model.json
 │   │       ├── example-calls.ts
+│   │       ├── leaderboard.json
 │   │       ├── read-card.ts
 │   │       ├── record-dataset-no-card.json
 │   │       ├── record-dataset.json
@@ -203,6 +210,7 @@ huggingface-hub-mcp-server/
 │   ├── fuzz/
 │   │   └── tools.fuzz.test.ts
 │   ├── helpers/
+│   │   ├── evaluation-content.ts
 │   │   ├── hub-fetch.ts
 │   │   ├── stand-in-hub.ts
 │   │   └── tool-harness.ts
@@ -212,11 +220,13 @@ huggingface-hub-mcp-server/
 │   │   └── huggingface-hub/
 │   │       ├── cache.test.ts
 │   │       ├── card.test.ts
+│   │       ├── evaluation.test.ts
 │   │       ├── http.test.ts
 │   │       ├── hub-service.test.ts
 │   │       ├── hub-token.test.ts
 │   │       ├── identifiers.test.ts
 │   │       ├── normalize.test.ts
+│   │       ├── plain-text.test.ts
 │   │       ├── schemas.test.ts
 │   │       ├── text-file.test.ts
 │   │       └── vocabulary.test.ts
@@ -225,11 +235,14 @@ huggingface-hub-mcp-server/
 │   └── tools/
 │       ├── count-limit.test.ts
 │       ├── cursor.test.ts
+│       ├── evaluation.test.ts
 │       ├── get-repo.tool.test.ts
 │       ├── list-files.tool.test.ts
 │       ├── list-refs.tool.test.ts
 │       ├── lookup-vocabulary.tool.test.ts
+│       ├── name-checks.test.ts
 │       ├── notices.test.ts
+│       ├── optional-read.test.ts
 │       ├── read-card.tool.test.ts
 │       ├── read-file.tool.test.ts
 │       ├── render.test.ts

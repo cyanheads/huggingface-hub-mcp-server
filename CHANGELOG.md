@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.1.2](changelog/0.1.x/0.1.2.md) — 2026-12-22
+
+See which hosted APIs serve a model, read benchmark scores and leaderboards, and get told when a language search can be partial or a name is spelled differently on the Hub
+
 ## [0.1.1](changelog/0.1.x/0.1.1.md) — 2026-12-22
 
 First release: nine read-only tools to search Hugging Face models, datasets, and Spaces, check licenses and model lineage, and read repository records, cards, and files, over stdio or Streamable HTTP
