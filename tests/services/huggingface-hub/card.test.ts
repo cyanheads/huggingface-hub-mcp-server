@@ -1,11 +1,12 @@
 /**
- * @fileoverview Tests for README sectioning: the metadata block, ATX headings, fenced code, and the rule that joining every section gives back the card.
+ * @fileoverview Tests for README sectioning: the metadata block, ATX headings, fenced code, where each section starts, and the rule that joining every section gives back the card.
  * @module tests/services/huggingface-hub/card.test
  */
 
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { type CardSection, splitCard } from '@/services/huggingface-hub/card.js';
+import { readContent, sliceText } from '@/services/huggingface-hub/text-file.js';
 import { readCard } from '../../fixtures/huggingface-hub/read-card.js';
 
 const joined = (sections: readonly CardSection[]): string =>
@@ -22,31 +23,43 @@ describe('metadata block', () => {
     const metadata = '---\nlicense: mit\n---\n';
     const usage = '# Usage\n\nRun it.\n';
     expect(splitCard(metadata + usage)).toEqual([
-      { index: 0, kind: 'metadata', chars: 21, text: metadata },
-      { index: 1, kind: 'text', heading: 'Usage', level: 1, chars: 17, text: usage },
+      { index: 0, kind: 'metadata', offset: 0, chars: 21, text: metadata },
+      { index: 1, kind: 'text', heading: 'Usage', level: 1, offset: 21, chars: 17, text: usage },
     ]);
   });
 
   it('leaves section 0 out when there is none, and text still counts from 1', () => {
     expect(splitCard('# Usage\n')).toEqual([
-      { index: 1, kind: 'text', heading: 'Usage', level: 1, chars: 8, text: '# Usage\n' },
+      {
+        index: 1,
+        kind: 'text',
+        heading: 'Usage',
+        level: 1,
+        offset: 0,
+        chars: 8,
+        text: '# Usage\n',
+      },
     ]);
   });
 
   it('can be the whole card', () => {
     const card = '---\nlicense: mit\n---\n';
-    expect(splitCard(card)).toEqual([{ index: 0, kind: 'metadata', chars: 21, text: card }]);
+    expect(splitCard(card)).toEqual([
+      { index: 0, kind: 'metadata', offset: 0, chars: 21, text: card },
+    ]);
   });
 
   it('can end the file without a line break', () => {
     const card = '---\nlicense: mit\n---';
-    expect(splitCard(card)).toEqual([{ index: 0, kind: 'metadata', chars: 20, text: card }]);
+    expect(splitCard(card)).toEqual([
+      { index: 0, kind: 'metadata', offset: 0, chars: 20, text: card },
+    ]);
   });
 
   it('can be empty', () => {
     expect(splitCard('---\n---\nText\n')).toEqual([
-      { index: 0, kind: 'metadata', chars: 8, text: '---\n---\n' },
-      { index: 1, kind: 'text', chars: 5, text: 'Text\n' },
+      { index: 0, kind: 'metadata', offset: 0, chars: 8, text: '---\n---\n' },
+      { index: 1, kind: 'text', offset: 8, chars: 5, text: 'Text\n' },
     ]);
   });
 
@@ -70,26 +83,35 @@ describe('metadata block', () => {
 
   it('is not read from --- lines further down', () => {
     const card = 'Intro\n\n---\n\nMiddle\n\n---\n\nEnd\n';
-    expect(splitCard(card)).toEqual([{ index: 1, kind: 'text', chars: 29, text: card }]);
+    expect(splitCard(card)).toEqual([{ index: 1, kind: 'text', offset: 0, chars: 29, text: card }]);
   });
 });
 
 describe('text before the first heading', () => {
   it('is its own section', () => {
     expect(splitCard('Intro\n\n# Usage\n')).toEqual([
-      { index: 1, kind: 'text', chars: 7, text: 'Intro\n\n' },
-      { index: 2, kind: 'text', heading: 'Usage', level: 1, chars: 8, text: '# Usage\n' },
+      { index: 1, kind: 'text', offset: 0, chars: 7, text: 'Intro\n\n' },
+      {
+        index: 2,
+        kind: 'text',
+        heading: 'Usage',
+        level: 1,
+        offset: 7,
+        chars: 8,
+        text: '# Usage\n',
+      },
     ]);
   });
 
   it('opens the section that follows when it is blank', () => {
     expect(splitCard('---\na: 1\n---\n\n \n# Usage\nRun it.\n')).toEqual([
-      { index: 0, kind: 'metadata', chars: 13, text: '---\na: 1\n---\n' },
+      { index: 0, kind: 'metadata', offset: 0, chars: 13, text: '---\na: 1\n---\n' },
       {
         index: 1,
         kind: 'text',
         heading: 'Usage',
         level: 1,
+        offset: 13,
         chars: 19,
         text: '\n \n# Usage\nRun it.\n',
       },
@@ -115,7 +137,7 @@ describe('text before the first heading', () => {
 describe('a card without headings', () => {
   it('is one text section', () => {
     const card = 'One paragraph.\n\nAnother, no break at the end.';
-    expect(splitCard(card)).toEqual([{ index: 1, kind: 'text', chars: 45, text: card }]);
+    expect(splitCard(card)).toEqual([{ index: 1, kind: 'text', offset: 0, chars: 45, text: card }]);
   });
 
   it('has no sections when it is empty', () => {
@@ -154,7 +176,7 @@ describe('headings', () => {
 
   it('leaves heading out of a section whose heading is empty', () => {
     expect(splitCard('##\ntext\n')).toEqual([
-      { index: 1, kind: 'text', level: 2, chars: 8, text: '##\ntext\n' },
+      { index: 1, kind: 'text', level: 2, offset: 0, chars: 8, text: '##\ntext\n' },
     ]);
   });
 
@@ -288,10 +310,37 @@ describe('recorded READMEs', () => {
     expect(text).toEqual({
       index: 1,
       kind: 'text',
+      offset: 128,
       chars: 98,
       text: '\nCheck out the configuration reference at https://huggingface.co/docs/hub/spaces-config-reference\n',
     });
     expect(joined(splitCard(card))).toBe(card);
+  });
+});
+
+describe('offset', () => {
+  const emoji = String.fromCodePoint(0x1f917);
+  const bytesOf = (text: string) => new TextEncoder().encode(text);
+
+  it.each<[string, string, number[]]>([
+    ['with metadata', '---\na: 1\n---\n# One\ntext\n## Two\n', [0, 13, 24]],
+    ['without metadata', '# One\ntext\n## Two\n', [0, 11]],
+    ['with text before the first heading', 'Intro\n# One\n', [0, 6]],
+    ['with blank lines at the top', '\n\n# One\n# Two\n', [0, 8]],
+    ['with blank lines around its metadata', '\n---\na: 1\n---\n\n# One\n# Two\n', [0, 14, 21]],
+    ['with CRLF line endings', '---\r\na: 1\r\n---\r\n# One\r\ntext\r\n# Two\r\n', [0, 13, 24]],
+    ['with CR line endings', '---\ra: 1\r---\r# One\rtext\r# Two\r', [0, 13, 24]],
+    ['with a byte order mark', '\uFEFF# One\n# Two\n', [0, 7]],
+    ['with a byte order mark and metadata', '\uFEFF---\na: 1\n---\n# One\n', [0, 14]],
+    ['with characters outside the BMP', `# ${emoji}\n${emoji}${emoji}\n# Two\n`, [0, 10]],
+  ])('is where the file holds the section, in a card %s', (_case, card, offsets) => {
+    const content = readContent(bytesOf(card));
+    if (content.kind !== 'text') throw new Error(`Read as ${content.kind}.`);
+    const sections = splitCard(content.text);
+    expect(sections.map(({ offset }) => offset)).toEqual(offsets);
+    for (const { chars, offset, text } of sections) {
+      expect(sliceText(content.text, offset, chars).text).toBe(text);
+    }
   });
 });
 
@@ -309,8 +358,9 @@ describe('generated cards', () => {
         expect(joined(sections)).toBe(card);
         const first = sections[0]?.kind === 'metadata' ? 0 : 1;
         expect(sections.map(({ index }) => index)).toEqual(sections.map((_, i) => first + i));
-        for (const { chars, index, kind, text } of sections) {
+        for (const { chars, index, kind, offset, text } of sections) {
           expect(chars).toBe(text.length);
+          expect(card.slice(offset, offset + chars)).toBe(text);
           expect(kind).toBe(index === 0 ? 'metadata' : 'text');
         }
       }),
@@ -352,7 +402,7 @@ describe('generated cards', () => {
         fc.array(headed, { minLength: 1, maxLength: 5 }),
         (yaml, blankLines, intro, parts) => {
           const toText = (lines: readonly string[]) => lines.map((text) => `${text}\n`).join('');
-          const expected: Omit<CardSection, 'chars' | 'index'>[] = parts.map(
+          const expected: Omit<CardSection, 'chars' | 'index' | 'offset'>[] = parts.map(
             ({ body, heading, level }) => ({
               kind: 'text',
               heading,
@@ -372,6 +422,9 @@ describe('generated cards', () => {
             expected.map((section, i) => ({
               ...section,
               index: i + 1,
+              offset: expected
+                .slice(0, i)
+                .reduce((sum, { text }) => sum + text.length, metadata.length),
               chars: section.text.length,
             })),
           );

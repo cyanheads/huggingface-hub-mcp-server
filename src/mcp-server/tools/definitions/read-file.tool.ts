@@ -19,6 +19,9 @@ import {
   wholeNumber,
 } from '../schema-helpers.js';
 
+/** Characters in one part when the caller does not set `max_chars`. */
+export const DEFAULT_MAX_CHARS = 24_000;
+
 export const readFile = tool('hfhub_read_file', {
   title: 'Read repository file',
   description:
@@ -32,9 +35,9 @@ export const readFile = tool('hfhub_read_file', {
       .describe('File to read, relative to the repository root, as hfhub_list_files returns it.'),
     revision: revisionInput,
     offset: optionalNumber(wholeNumber(0).default(0)).describe(
-      'Position of the first character to return. Pass next_offset to continue.',
+      "Position of the first character to return. Pass next_offset to continue, or a section's offset from hfhub_read_card to start there in README.md.",
     ),
-    max_chars: optionalNumber(wholeNumber(1).default(24_000)).describe(
+    max_chars: optionalNumber(wholeNumber(1).default(DEFAULT_MAX_CHARS)).describe(
       'Most characters to return. There is no upper limit: a number past the end returns the rest of the file.',
     ),
   }),

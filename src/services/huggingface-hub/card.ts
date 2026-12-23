@@ -14,6 +14,8 @@ export interface CardSection {
   kind: 'metadata' | 'text';
   /** Heading level, 1 to 6. */
   level?: number;
+  /** Where `text` starts in the README, in UTF-16 code units. */
+  offset: number;
   text: string;
 }
 
@@ -56,7 +58,7 @@ export function splitCard(card: string): CardSection[] {
   const metadataLines = countMetadataLines(lines);
   let metadata = lines.slice(0, metadataLines).join('');
 
-  const sections: Omit<CardSection, 'chars' | 'index'>[] = [];
+  const sections: Omit<CardSection, 'chars' | 'index' | 'offset'>[] = [];
   let fence: string | undefined;
   /** Blank lines that no section has taken yet. */
   let leading = '';
@@ -96,10 +98,14 @@ export function splitCard(card: string): CardSection[] {
     if (metadata) metadata += leading;
     else sections.push({ kind: 'text', text: leading });
   }
-  return [
-    ...(metadata
-      ? [{ index: 0, kind: 'metadata' as const, chars: metadata.length, text: metadata }]
-      : []),
-    ...sections.map((section, i) => ({ index: i + 1, chars: section.text.length, ...section })),
+  const numbered = [
+    ...(metadata ? [{ index: 0, kind: 'metadata' as const, text: metadata }] : []),
+    ...sections.map((section, i) => ({ index: i + 1, ...section })),
   ];
+  let offset = 0;
+  return numbered.map(({ text, ...section }) => {
+    const placed = { ...section, offset, chars: text.length, text };
+    offset += text.length;
+    return placed;
+  });
 }

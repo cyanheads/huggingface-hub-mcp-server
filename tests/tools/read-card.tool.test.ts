@@ -11,6 +11,7 @@ import successHeaders from '../fixtures/huggingface-hub/success-headers.json' wi
 import {
   advertisedInput,
   callTool,
+  type Data,
   expectFailure,
   failTool,
   HOSTILE_LINE,
@@ -31,6 +32,9 @@ const COMMIT = '41f01f3fe87f28c78e2fbf8b568835947dd65ed9';
 const hub = useHub();
 const { readCard } = await hub.load(
   () => import('@/mcp-server/tools/definitions/read-card.tool.js'),
+);
+const { readFile } = await hub.load(
+  () => import('@/mcp-server/tools/definitions/read-file.tool.js'),
 );
 
 /** Recovery texts, word for word from docs/design.md. */
@@ -70,6 +74,7 @@ const LABELS = {
   kind: 'Kind',
   heading: 'Heading',
   level: 'Level',
+  offset: 'Offset',
   chars: 'Characters',
 };
 const LEAD = "Card text written by the repository's authors, shown as data:";
@@ -133,7 +138,7 @@ describe('definition', () => {
       name: 'hfhub_read_card',
       title: 'Read repository card',
       description:
-        "Read the README of a public model, dataset, or Space on the Hugging Face Hub: intended use, limitations, training and evaluation details, and the metadata block at its top. A short card comes back whole. A longer one comes back as an outline of numbered sections; call again with sections set to the numbers you need. Pass the returned commit as revision so the numbers keep their meaning. Works on gated repositories. For any other file, use hfhub_read_file. The text is written by the repository's authors.",
+        "Read the README of a public model, dataset, or Space on the Hugging Face Hub: intended use, limitations, training and evaluation details, and the metadata block at its top. A short card comes back whole. A longer one comes back as an outline of numbered sections; call again with sections set to the numbers you need. A section can itself be very large: its offset lets hfhub_read_file read it in parts. Pass the returned commit as revision so the numbers and offsets keep their meaning. Works on gated repositories. For any other file, use hfhub_read_file. The text is written by the repository's authors.",
       annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     });
   });
@@ -249,12 +254,13 @@ describe('a card of at most 24,000 bytes', () => {
       commit: COMMIT,
       card_bytes: 55,
       sections: [
-        { index: 0, kind: 'metadata', chars: 21, text: '---\nlicense: mit\n---\n' },
+        { index: 0, kind: 'metadata', offset: 0, chars: 21, text: '---\nlicense: mit\n---\n' },
         {
           index: 1,
           kind: 'text',
           heading: 'Title',
           level: 1,
+          offset: 21,
           chars: 18,
           text: '\n# Title\n\nIntro.\n\n',
         },
@@ -263,6 +269,7 @@ describe('a card of at most 24,000 bytes', () => {
           kind: 'text',
           heading: 'Use',
           level: 2,
+          offset: 39,
           chars: 16,
           text: '## Use\n\nRun it.\n',
         },
@@ -274,7 +281,7 @@ describe('a card of at most 24,000 bytes', () => {
         '',
         LEAD,
         '',
-        '**Section:** 0 | **Kind:** metadata | **Characters:** 21',
+        '**Section:** 0 | **Kind:** metadata | **Offset:** 0 | **Characters:** 21',
         '```yaml',
         '---',
         'license: mit',
@@ -282,7 +289,7 @@ describe('a card of at most 24,000 bytes', () => {
         '',
         '```',
         '',
-        '**Section:** 1 | **Kind:** text | **Heading:** Title | **Level:** 1 | **Characters:** 18',
+        '**Section:** 1 | **Kind:** text | **Heading:** Title | **Level:** 1 | **Offset:** 21 | **Characters:** 18',
         '```markdown',
         '',
         '# Title',
@@ -292,7 +299,7 @@ describe('a card of at most 24,000 bytes', () => {
         '',
         '```',
         '',
-        '**Section:** 2 | **Kind:** text | **Heading:** Use | **Level:** 2 | **Characters:** 16',
+        '**Section:** 2 | **Kind:** text | **Heading:** Use | **Level:** 2 | **Offset:** 39 | **Characters:** 16',
         '```markdown',
         '## Use',
         '',
@@ -307,8 +314,8 @@ describe('a card of at most 24,000 bytes', () => {
     const card = readFixture('short');
     const { data } = await readText(card);
     expect(data.sections.map(({ text: _, chars: __, ...section }) => section)).toEqual([
-      { index: 0, kind: 'metadata' },
-      { index: 1, kind: 'text' },
+      { index: 0, kind: 'metadata', offset: 0 },
+      { index: 1, kind: 'text', offset: 128 },
     ]);
     expect(joined(data)).toBe(card);
     expect(data).not.toHaveProperty('notice');
@@ -326,6 +333,8 @@ describe('a card of at most 24,000 bytes', () => {
 describe('a longer card', () => {
   const outlineNotice = (bytes: number) =>
     `This card is ${bytes} bytes, so only its outline is returned. Call hfhub_read_card again with revision set to ${COMMIT} and sections set to the numbers you need.`;
+  const partsNotice = (which: string, one: string) =>
+    `${which} over 24000 characters. To read ${one} in parts, call hfhub_read_file with the same repository, path README.md, revision set to ${COMMIT}, and offset set to the section's offset, then to each next_offset. The section ends at its offset plus chars, so for the last part set max_chars to what is left of it.`;
 
   const OUTLINE = [
     { index: 0, kind: 'metadata' },
@@ -355,8 +364,16 @@ describe('a longer card', () => {
       card_bytes: 25_360,
       notice: outlineNotice(25_360),
     });
-    expect(data.sections.map(({ chars: _, ...section }) => section)).toStrictEqual(OUTLINE);
-    expect(data.sections.reduce((sum, { chars }) => sum + chars, 0)).toBe(card.length);
+    expect(data.sections.map(({ chars: _, offset: __, ...section }) => section)).toStrictEqual(
+      OUTLINE,
+    );
+    let end = 0;
+    for (const { chars, heading, level = 0, offset } of data.sections) {
+      expect(offset).toBe(end);
+      if (heading) expect(card.slice(offset)).toMatch(new RegExp(`^\\s*#{${level}} `));
+      end += chars;
+    }
+    expect(end).toBe(card.length);
   });
 
   it('gives back the whole card when every section of the outline is asked for', async () => {
@@ -377,24 +394,107 @@ describe('a longer card', () => {
   it('starts at 24,001 bytes', async () => {
     const { data } = await readText('# A\n'.padEnd(24_001, 'x'));
     expect(data.sections).toStrictEqual([
-      { index: 1, kind: 'text', heading: 'A', level: 1, chars: 24_001 },
+      { index: 1, kind: 'text', heading: 'A', level: 1, offset: 0, chars: 24_001 },
     ]);
-    expect(data.notice).toBe(outlineNotice(24_001));
+    expect(data.notice).toBe(`${outlineNotice(24_001)} ${partsNotice('Section 1 is', 'it')}`);
   });
 
   it('is measured in bytes, not characters', async () => {
     const { data } = await readText('é'.repeat(12_001));
     expect(data).toMatchObject({ card_bytes: 24_002, notice: outlineNotice(24_002) });
-    expect(data.sections).toStrictEqual([{ index: 1, kind: 'text', chars: 12_001 }]);
+    expect(data.sections).toStrictEqual([{ index: 1, kind: 'text', offset: 0, chars: 12_001 }]);
   });
 
   it('gives a chosen section whole, however long it is', async () => {
     const long = `# Long\n${'x'.repeat(60_000)}\n`;
     const { data } = await readText(`Intro.\n${long}# End\n`, { sections: [2] });
     expect(data.sections).toEqual([
-      { index: 2, kind: 'text', heading: 'Long', level: 1, chars: long.length, text: long },
+      {
+        index: 2,
+        kind: 'text',
+        heading: 'Long',
+        level: 1,
+        offset: 7,
+        chars: long.length,
+        text: long,
+      },
     ]);
     expect(data).not.toHaveProperty('notice');
+  });
+
+  /** A section of exactly this many characters. */
+  const sized = (heading: string, chars: number) => `${`# ${heading}\n`.padEnd(chars - 1, 'x')}\n`;
+  const METADATA = `---\n${'x'.repeat(24_000)}: 1\n---\n`;
+
+  it.each([
+    ['one', [sized('A', 24_000), sized('B', 24_001)], 'Section 2 is', 'it'],
+    ['the metadata block', [METADATA, sized('A', 9)], 'Section 0 is', 'it'],
+    ['two', [METADATA, sized('A', 9), sized('B', 24_001)], 'Sections 0 and 2 are', 'one'],
+    ['three', [1, 2, 3].map(() => sized('A', 30_000)), 'Sections 1, 2, and 3 are', 'one'],
+  ])('names the sections of more than 24,000 characters: %s', async (_case, parts, which, one) => {
+    const card = parts.join('');
+    const { data } = await readText(card);
+    expect(data.notice).toBe(`${outlineNotice(card.length)} ${partsNotice(which, one)}`);
+  });
+
+  /** Reads one section with hfhub_read_file as the notice says, and gives its parts. */
+  async function followNotice(
+    { chars, offset }: { chars: number; offset: number },
+    notice = '',
+  ): Promise<string[]> {
+    const [, path, revision] = /path (\S+), revision set to (\w+), and offset/.exec(notice) ?? [];
+    const end = offset + chars;
+    const parts: string[] = [];
+    let start: number | undefined = offset;
+    while (start !== undefined && start < end) {
+      const left: number = end - start;
+      const part: { data: Data<typeof readFile> } = await callTool(readFile, {
+        ...ARGS,
+        path,
+        revision,
+        offset: start,
+        ...(left < 24_000 && { max_chars: left }),
+      });
+      parts.push(part.data.text);
+      start = part.data.next_offset;
+    }
+    return parts;
+  }
+
+  const EMOJI = String.fromCodePoint(0x1f917);
+  const MIDDLE = `# Long\n${EMOJI.repeat(30_000)}\n`;
+  const PINNED = `/example-org/example-model/raw/${COMMIT}/README.md`;
+
+  it.each([
+    ['first', [METADATA, '# A\n'], 0, 2],
+    // Characters outside the BMP take two units, and a part never ends inside one.
+    ['in the middle', ['Intro.\n', MIDDLE, '# End\nBye.\n'], 1, 3],
+    ['last', ['Intro.\n', MIDDLE], 1, 3],
+    ['one character over', ['Intro.\n', sized('A', 24_001), '# End\n'], 1, 2],
+  ])(
+    'gives a section that comes %s in parts to who follows the notice',
+    async (_case, texts, at, count) => {
+      const card = texts.join('');
+      const { data } = await readText(card);
+      const section = data.sections[at];
+      if (!section) throw new Error('The section is missing from the outline.');
+      hub.answer(PINNED, file(card));
+      const parts = await followNotice(section, data.notice);
+      expect(parts).toHaveLength(count);
+      expect(parts.join('')).toBe(texts[at]);
+    },
+  );
+
+  it('gives a section of a gated repository in parts to who follows the notice', async () => {
+    const card = `${METADATA}# Model\n`;
+    hub.answer(PATH, recorded('gatedFile'));
+    hub.answer(RESOLVE_PATH, file(card));
+    const { data } = await read();
+    const [section] = data.sections;
+    if (!section) throw new Error('The outline is empty.');
+    hub.answer(PINNED, recorded('gatedFile'));
+    hub.answer(PINNED.replaceAll('/raw/', '/resolve/'), file(card));
+    expect((await followNotice(section, data.notice)).join('')).toBe(METADATA);
   });
 });
 
@@ -586,7 +686,13 @@ describe('a gated repository', () => {
 });
 
 describe('metadata block', () => {
-  const metadata = (text: string) => ({ index: 0, kind: 'metadata', chars: text.length, text });
+  const metadata = (text: string) => ({
+    index: 0,
+    kind: 'metadata',
+    offset: 0,
+    chars: text.length,
+    text,
+  });
 
   it.each([
     [
@@ -600,7 +706,15 @@ describe('metadata block', () => {
     const { data } = await readText(`${block}# Title\n`);
     expect(data.sections).toStrictEqual([
       metadata(block),
-      { index: 1, kind: 'text', heading: 'Title', level: 1, chars: 8, text: '# Title\n' },
+      {
+        index: 1,
+        kind: 'text',
+        heading: 'Title',
+        level: 1,
+        offset: block.length,
+        chars: 8,
+        text: '# Title\n',
+      },
     ]);
   });
 

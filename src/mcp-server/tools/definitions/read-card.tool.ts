@@ -6,9 +6,10 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
-import { splitCard } from '@/services/huggingface-hub/card.js';
+import { type CardSection, splitCard } from '@/services/huggingface-hub/card.js';
 import { getHubService } from '@/services/huggingface-hub/hub-service.js';
 import { parseRepoId, parseRevision } from '@/services/huggingface-hub/identifiers.js';
+import { joinNotices } from '../notices.js';
 import { bytes, codeBlock, fieldLine, joinBlocks, joinLines, repoFields } from '../render.js';
 import {
   repoIdInput,
@@ -17,14 +18,29 @@ import {
   revisionInput,
   sectionsInput,
 } from '../schema-helpers.js';
+import { DEFAULT_MAX_CHARS } from './read-file.tool.js';
 
 /** Largest README returned whole. A longer one comes back as its outline first. */
 const WHOLE_CARD_BYTES = 24_000;
 
+const numberList = new Intl.ListFormat('en', { type: 'conjunction' });
+
+/** Says how to read the sections that hfhub_read_file would not give in one part. It reads on past the end of a section, so the reader is told where to stop. */
+function largeSectionsFragment(
+  sections: readonly CardSection[],
+  commit: string,
+): string | undefined {
+  const large = sections.filter(({ chars }) => chars > DEFAULT_MAX_CHARS);
+  if (large.length === 0) return;
+  const isOne = large.length === 1;
+  const numbers = numberList.format(large.map(({ index }) => String(index)));
+  return `${isOne ? `Section ${numbers} is` : `Sections ${numbers} are`} over ${DEFAULT_MAX_CHARS} characters. To read ${isOne ? 'it' : 'one'} in parts, call hfhub_read_file with the same repository, path README.md, revision set to ${commit}, and offset set to the section's offset, then to each next_offset. The section ends at its offset plus chars, so for the last part set max_chars to what is left of it.`;
+}
+
 export const readCard = tool('hfhub_read_card', {
   title: 'Read repository card',
   description:
-    "Read the README of a public model, dataset, or Space on the Hugging Face Hub: intended use, limitations, training and evaluation details, and the metadata block at its top. A short card comes back whole. A longer one comes back as an outline of numbered sections; call again with sections set to the numbers you need. Pass the returned commit as revision so the numbers keep their meaning. Works on gated repositories. For any other file, use hfhub_read_file. The text is written by the repository's authors.",
+    "Read the README of a public model, dataset, or Space on the Hugging Face Hub: intended use, limitations, training and evaluation details, and the metadata block at its top. A short card comes back whole. A longer one comes back as an outline of numbered sections; call again with sections set to the numbers you need. A section can itself be very large: its offset lets hfhub_read_file read it in parts. Pass the returned commit as revision so the numbers and offsets keep their meaning. Works on gated repositories. For any other file, use hfhub_read_file. The text is written by the repository's authors.",
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     repo_type: repoTypeInput,
@@ -55,7 +71,14 @@ export const readCard = tool('hfhub_read_card', {
               .describe('metadata for the YAML block at the top, text for the rest.'),
             heading: z.string().optional().describe('Heading the section starts with.'),
             level: z.number().optional().describe('Heading level, 1 to 6.'),
-            chars: z.number().describe('Length of the section in characters.'),
+            offset: z
+              .number()
+              .describe(
+                'Position in README.md where the section starts, in characters. Pass it to hfhub_read_file as offset to read the section in parts.',
+              ),
+            chars: z
+              .number()
+              .describe('Length of the section in characters. It ends at offset plus chars.'),
             text: z
               .string()
               .optional()
@@ -71,7 +94,9 @@ export const readCard = tool('hfhub_read_card', {
     notice: z
       .string()
       .optional()
-      .describe('That only an outline is returned, or that there is no README text to return.'),
+      .describe(
+        'That only an outline is returned, how to read a very large section in parts, or that there is no README text to return.',
+      ),
   },
   errors: [
     {
@@ -181,13 +206,13 @@ export const readCard = tool('hfhub_read_card', {
       }
     }
     const isOutline = !wanted && sizeBytes > WHOLE_CARD_BYTES;
-    if (isOutline) {
-      ctx.enrich.notice(
+    const notice = joinNotices(
+      isOutline &&
         `This card is ${sizeBytes} bytes, so only its outline is returned. Call hfhub_read_card again with revision set to ${commit} and sections set to the numbers you need.`,
-      );
-    } else if (all.length === 0) {
-      ctx.enrich.notice('This README.md is empty.');
-    }
+      isOutline && largeSectionsFragment(all, commit),
+      all.length === 0 && 'This README.md is empty.',
+    );
+    if (notice) ctx.enrich.notice(notice);
 
     return {
       repo_type: input.repo_type,
@@ -221,6 +246,7 @@ export const readCard = tool('hfhub_read_card', {
               Kind: section.kind,
               Heading: section.heading,
               Level: section.level,
+              Offset: section.offset,
               Characters: section.chars,
             }),
             section.text === undefined
