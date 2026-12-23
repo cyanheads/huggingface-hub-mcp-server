@@ -12,6 +12,7 @@ import type { RepoRef } from '@/services/huggingface-hub/types.js';
 import { applyCountLimit, countLimit, HUB_PAGE_CAP, refusesLimit } from '../count-limit.js';
 import { hubCursor } from '../cursor.js';
 import { EMPTY_PAGE_NOTICE, joinNotices } from '../notices.js';
+import { readOptional } from '../optional-read.js';
 import {
   bytes,
   code,
@@ -45,7 +46,7 @@ const downloadBase = (repo: RepoRef, revision: string): string =>
 export const listFiles = tool(TOOL, {
   title: 'List repository files',
   description:
-    "List the files and folders of a public model, dataset, or Space on the Hugging Face Hub at a branch, tag, or commit, with sizes and the SHA-256 of large files. Lists one folder by default; set recursive to true for the whole tree. The first page also gives the folder's total size. Set include_last_commit to true to see when each entry last changed. Works on gated repositories. Read a listed text file with hfhub_read_file. Pass a commit hash as revision to keep a long listing fixed while the repository changes.",
+    "List the files and folders of a public model, dataset, or Space on the Hugging Face Hub at a branch, tag, or commit, with sizes, git object IDs, and the SHA-256 of large files. Lists one folder by default; set recursive to true for the whole tree. The first page also gives the folder's total size. Set include_last_commit to true to see when each entry last changed. To find what differs between two revisions, list the same folder at each and compare git_oid, folders first. Works on gated repositories. Read a listed text file with hfhub_read_file. Pass a commit hash as revision to keep a long listing fixed while the repository changes.",
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     repo_type: repoTypeInput,
@@ -93,6 +94,12 @@ export const listFiles = tool(TOOL, {
               .optional()
               .describe(
                 'SHA-256 of a file stored in LFS. Absent in a gated repository, where the Hub masks it.',
+              ),
+            git_oid: z
+              .string()
+              .optional()
+              .describe(
+                "Git object ID. Equal IDs mean the same content, at any path and in any repository; a directory's ID covers everything under it. For a file stored in LFS it is the ID of the pointer to the file, so it does not verify a download, which sha256 does, and moving a file into LFS changes it.",
               ),
             last_commit: z
               .object({
@@ -220,15 +227,6 @@ export const listFiles = tool(TOOL, {
 
     const service = getHubService();
     const isFirstPage = start.value === undefined;
-    /** Undefined when the size could not be read, which the notice reports. A cancelled call is not a failed read. */
-    const readFolderSize = async (): Promise<number | undefined> => {
-      try {
-        return await service.getFolderSize(repo, { path, revision }, ctx);
-      } catch (error) {
-        if (ctx.signal.aborted) throw error;
-        return;
-      }
-    };
     const [page, folderBytes] = await Promise.all([
       service.listTree(
         repo,
@@ -242,7 +240,9 @@ export const listFiles = tool(TOOL, {
         },
         ctx,
       ),
-      isFirstPage ? readFolderSize() : undefined,
+      isFirstPage
+        ? readOptional(() => service.getFolderSize(repo, { path, revision }, ctx), ctx.signal)
+        : undefined,
     ]);
 
     const notice = joinNotices(
@@ -287,6 +287,7 @@ export const listFiles = tool(TOOL, {
                 Path: entry.path,
                 Size: bytes(entry.size_bytes),
                 'SHA-256': code(entry.sha256),
+                'Git object ID': code(entry.git_oid),
                 'Last commit': code(entry.last_commit?.commit),
                 Title: entry.last_commit?.title,
                 Date: entry.last_commit?.date,

@@ -1,12 +1,14 @@
 /**
- * @fileoverview Turns parsed Hub responses into domain rows and records. A list the Hub omits is empty, which is how it reports none; any other field it omits stays absent.
+ * @fileoverview Turns parsed Hub responses into domain rows and records. A list the Hub omits is empty, which is how it reports none; any other field it omits stays absent, and so do the inference providers, of which it reports none as an empty list.
  * @module services/huggingface-hub/normalize
  */
 
 import { isRecord } from '@cyanheads/mcp-ts-core/utils';
+import { parseRepoId } from './identifiers.js';
 import type {
   HubDataset,
   HubDatasetRecord,
+  HubInferenceProviders,
   HubModel,
   HubModelRecord,
   HubRefs,
@@ -53,6 +55,10 @@ const tagValues = (tags: readonly string[] | undefined, prefix: string): string[
 const toGated = (gated: string | false | undefined): string | undefined =>
   gated === false ? 'no' : gated;
 
+/** Whether the `gated` of a row or a record says that the repository needs approval. */
+export const isGated = (gated: string | undefined): boolean =>
+  gated !== undefined && gated !== 'no';
+
 /** The Hub's excerpt of a card is flattened Markdown, full of tab and newline runs. */
 const collapseWhitespace = (text: string | undefined): string | undefined =>
   text?.replace(/\s+/g, ' ').trim() || undefined;
@@ -89,6 +95,12 @@ const lineage = (model: HubModel) => ({
   base_models: model.baseModels?.models?.map(({ id }) => id),
 });
 
+/** The providers that serve a model now, which are the ones the Hub's filter counts. Undefined when the Hub leaves out a status, since a list without that provider would look complete. */
+const toLiveProviders = (providers: HubInferenceProviders): string[] | undefined =>
+  providers?.every(({ status }) => status !== undefined)
+    ? providers.filter(({ status }) => status === 'live').map(({ provider }) => provider)
+    : undefined;
+
 export function toModelRow(model: HubModel): ModelRow {
   return dropUndefined({
     repo_id: model.id,
@@ -97,6 +109,7 @@ export function toModelRow(model: HubModel): ModelRow {
     licenses: tagValues(model.tags, 'license:'),
     parameter_count: model.safetensors?.total,
     ...lineage(model),
+    live_providers: toLiveProviders(model.inferenceProviderMapping),
     ...downloads(model),
     ...rowBase(model),
   });
@@ -152,6 +165,7 @@ const SHOWN_CARD_KEYS: Readonly<Record<RepoType, ReadonlySet<string>>> = {
     'datasets',
     'language',
     'library_name',
+    'new_version',
     'pipeline_tag',
   ]),
   dataset: new Set([
@@ -189,16 +203,39 @@ const TEXT_CARD_KEYS: ReadonlySet<string> = new Set([
   'title',
 ]);
 
+/** The start of an ID under an account. No account name holds a dot or is one letter long, so `example.com/x` and `N/A` are not IDs. */
+const UNDER_ACCOUNT = /^[\w-]{2,}\//;
+
+/**
+ * The model an author names as newer, from the card's `new_version`. Authors type it by hand and the Hub does not check it, so a value that is no model ID, or is this model's own, names none. One word alone names none either: a legacy ID has that form, and so does "soon".
+ */
+function newerVersion(value: unknown, { repo_id, requested_id }: RepoAddress): string | undefined {
+  if (typeof value !== 'string') return;
+  const id = parseRepoId('model', value);
+  if (!id.ok || !UNDER_ACCOUNT.test(id.value)) return;
+  const isOwn = [repo_id, requested_id].some(
+    (own) => own?.toLowerCase() === id.value.toLowerCase(),
+  );
+  return isOwn ? undefined : id.value;
+}
+
 /** The tag of a linked base model. The Hub repeats it with the relation in the middle, which this leaves out. */
 const LINKED_BASE_MODEL = /^base_model:[^:]+$/;
 
 /**
  * Whether a record shows what the card says under `key`. The Hub links only the base models it can find, so a card that names more than it links has some the record lacks. A former ID counts as linked: the Hub gives the current one in its place.
  */
-function isShown(type: RepoType, key: string, value: unknown, tags: ReadonlySet<string>): boolean {
+function isShown(
+  type: RepoType,
+  key: string,
+  value: unknown,
+  tags: ReadonlySet<string>,
+  address: RepoAddress,
+): boolean {
   if (!SHOWN_CARD_KEYS[type].has(key)) return false;
   if (value === null) return true;
   if (TEXT_CARD_KEYS.has(key)) return typeof value === 'string';
+  if (key === 'new_version') return newerVersion(value, address) !== undefined;
   const items: unknown[] = [value].flat();
   if (key === 'base_model') {
     return items.length <= [...tags].filter((tag) => LINKED_BASE_MODEL.test(tag)).length;
@@ -235,7 +272,7 @@ const recordBase = <T extends RepoType>(
     arxiv_ids: tagValues(repo.tags, 'arxiv:'),
     dois: tagValues(repo.tags, 'doi:'),
     unlisted_card_keys: Object.entries(card)
-      .filter(([key, value]) => !isShown(type, key, value, tagSet))
+      .filter(([key, value]) => !isShown(type, key, value, tagSet, source))
       .map(([key]) => key),
     ...rowBase(repo),
   };
@@ -249,30 +286,42 @@ function toLanguages(tags: readonly string[] | undefined, card: Record<string, u
 
 export function toModelRecord(model: HubModelRecord, source: RecordSource): RepoRecord {
   const card = toCard(model.cardData);
-  const { architecture, context_length } = model.gguf ?? {};
+  /** The Hub reads one GGUF file of a repository that can hold many, and it can pick an adapter or an image projector. Its count is never the model's `parameter_count`. */
+  const gguf = dropUndefined({
+    architecture: model.gguf?.architecture,
+    context_length: model.gguf?.context_length,
+    file_parameter_count: model.gguf?.total,
+  });
   return dropUndefined({
     ...recordBase('model', model, card, source),
     ...downloads(model),
     ...lineage(model),
+    newer_version: newerVersion(card.new_version, source),
     licenses: tagValues(model.tags, 'license:'),
     languages: toLanguages(model.tags, card),
     task: model.pipeline_tag,
     library: model.library_name,
-    parameter_count: model.safetensors?.total ?? model.gguf?.total,
+    parameter_count: model.safetensors?.total,
     parameters_by_dtype: toCounts(model.safetensors?.parameters)?.map(([dtype, count]) => ({
       dtype,
       count,
     })),
     safetensors_bytes: model.safetensors?.totalFileSize,
-    gguf:
-      architecture === undefined && context_length === undefined
-        ? undefined
-        : dropUndefined({ architecture, context_length }),
+    gguf: Object.keys(gguf).length > 0 ? gguf : undefined,
     training_datasets: tagValues(model.tags, 'dataset:'),
     derived_model_counts: toCounts(model.childrenModelCount)?.map(([relation, count]) => ({
       relation,
       count,
     })),
+    inference_providers: model.inferenceProviderMapping?.map((entry) =>
+      dropUndefined({
+        provider: entry.provider,
+        provider_model_id: entry.providerId,
+        task: entry.task,
+        status: entry.status,
+        adapter: entry.adapter,
+      }),
+    ),
   });
 }
 
@@ -318,6 +367,7 @@ export function toTreeEntry(entry: HubTreeEntry): TreeEntry {
     type: entry.type,
     size_bytes: entry.type === 'directory' ? undefined : entry.size,
     sha256: SHA256.test(lfs?.oid ?? '') ? lfs?.oid : undefined,
+    git_oid: entry.oid,
     last_commit: lastCommit && {
       commit: lastCommit.id,
       title: lastCommit.title,

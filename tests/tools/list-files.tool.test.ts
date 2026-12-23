@@ -110,6 +110,7 @@ const ROW_LABELS = {
   path: 'Path',
   size_bytes: 'Size',
   sha256: 'SHA-256',
+  git_oid: 'Git object ID',
   commit: 'Last commit',
   title: 'Title',
   date: 'Date',
@@ -161,7 +162,7 @@ describe('definition', () => {
       name: 'hfhub_list_files',
       title: 'List repository files',
       description:
-        "List the files and folders of a public model, dataset, or Space on the Hugging Face Hub at a branch, tag, or commit, with sizes and the SHA-256 of large files. Lists one folder by default; set recursive to true for the whole tree. The first page also gives the folder's total size. Set include_last_commit to true to see when each entry last changed. Works on gated repositories. Read a listed text file with hfhub_read_file. Pass a commit hash as revision to keep a long listing fixed while the repository changes.",
+        "List the files and folders of a public model, dataset, or Space on the Hugging Face Hub at a branch, tag, or commit, with sizes, git object IDs, and the SHA-256 of large files. Lists one folder by default; set recursive to true for the whole tree. The first page also gives the folder's total size. Set include_last_commit to true to see when each entry last changed. To find what differs between two revisions, list the same folder at each and compare git_oid, folders first. Works on gated repositories. Read a listed text file with hfhub_read_file. Pass a commit hash as revision to keep a long listing fixed while the repository changes.",
       annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     });
   });
@@ -299,7 +300,7 @@ describe('request', () => {
 });
 
 describe('entries', () => {
-  it('give the real size of a file, the hash of one in LFS, and neither for a folder', async () => {
+  it('give the object ID of each, the real size of a file, and the hash of one in LFS', async () => {
     answerRoot(json(tree), folderSize(6_938_174_193));
     expect(await list()).toStrictEqual({
       ...REPO,
@@ -307,16 +308,36 @@ describe('entries', () => {
       folder_bytes: 6_938_174_193,
       download_base_url: 'https://huggingface.co/example-org/example-model/resolve/main/',
       entries: [
-        { path: 'scheduler', type: 'directory' },
-        { path: 'unet', type: 'directory' },
-        { path: '.gitattributes', type: 'file', size_bytes: 1_562 },
-        { path: 'LICENSE.md', type: 'file', size_bytes: 14_109 },
-        { path: 'pipeline.png', type: 'file', size_bytes: 80_188 },
+        {
+          path: 'scheduler',
+          type: 'directory',
+          git_oid: '9a635822cf47a3cf04833cac06ce98d74dd2fd77',
+        },
+        { path: 'unet', type: 'directory', git_oid: '01270685183a62296c9b774b4155895a27084ec2' },
+        {
+          path: '.gitattributes',
+          type: 'file',
+          size_bytes: 1_562,
+          git_oid: '7691f136a2661ab8fa1e9396a024016ae8aa4799',
+        },
+        {
+          path: 'LICENSE.md',
+          type: 'file',
+          size_bytes: 14_109,
+          git_oid: 'af7e355e31c0d976933aa0d06759611151ad8c39',
+        },
+        {
+          path: 'pipeline.png',
+          type: 'file',
+          size_bytes: 80_188,
+          git_oid: '6b1b855d1990dae016602a5855581b4c23cee376',
+        },
         {
           path: 'unet/diffusion_model.safetensors',
           type: 'file',
           size_bytes: 6_938_078_334,
           sha256: '31e35c80fc4829d14f90153f4c74cd59c90b779f6afe05a74cd6120b893f7e5b',
+          git_oid: 'a4e26e69370f72c43e5b5f53879919c86bcd6822',
         },
       ],
     });
@@ -329,6 +350,7 @@ describe('entries', () => {
       {
         path: 'original',
         type: 'directory',
+        git_oid: '5ee7f18fc68fbf6098efcaea6871c72a8c223708',
         last_commit: {
           commit: 'a188f8abd1fd5ee2e60fc5a812a8655217c84133',
           title: 'Upload original/tokenizer.model with huggingface_hub',
@@ -339,6 +361,7 @@ describe('entries', () => {
         path: 'README.md',
         type: 'file',
         size_bytes: 21_196,
+        git_oid: '0bbe30273338d7e19f779c1343808e32617e64d1',
         last_commit: {
           commit: '41f01f3fe87f28c78e2fbf8b568835947dd65ed9',
           title: 'Update README.md (#18)',
@@ -350,6 +373,7 @@ describe('entries', () => {
         type: 'file',
         size_bytes: 1_617_824_864,
         sha256: '542566a422ae4f3fd23f1ba11add198fca01bbf82e66e6a2857b3f608b1eb9d1',
+        git_oid: 'd31c58c2bcd43b726463567df91f9a2b0581dd8e',
         last_commit: {
           commit: '57d207fdeb9f44fffde0a0fd30f2cd792df93de5',
           title: 'Upload WhisperForConditionalGeneration',
@@ -365,32 +389,58 @@ describe('entries', () => {
     hub.answer(`${SIZE}/${path}`, folderSize(65_290));
     const { entries, folder_bytes } = await list({ path, recursive: true });
     const base = `${path}/example-shared/packages/testkit`;
+    const folder = (name: string, git_oid: string) => ({
+      path: `${base}/${name}`,
+      type: 'directory',
+      git_oid,
+    });
+    const file = (name: string, size_bytes: number, git_oid: string) => ({
+      path: `${base}/${name}`,
+      type: 'file',
+      size_bytes,
+      git_oid,
+    });
     expect(entries).toStrictEqual([
-      { path: `${base}/examples`, type: 'directory' },
-      { path: `${base}/testkit`, type: 'directory' },
-      { path: `${base}/testkit/core`, type: 'directory' },
-      { path: `${base}/examples/quickstart_test.py`, type: 'file', size_bytes: 5_810 },
-      { path: `${base}/testkit/__init__.py`, type: 'file', size_bytes: 1_287 },
-      { path: `${base}/testkit/core/__init__.py`, type: 'file', size_bytes: 264 },
-      { path: `${base}/testkit/core/models.py`, type: 'file', size_bytes: 2_596 },
-      { path: `${base}/pyproject.toml`, type: 'file', size_bytes: 1_945 },
-      { path: `${base}/uv.lock`, type: 'file', size_bytes: 53_388 },
+      folder('examples', '0402549d81f2f6833217bab9e730895016440854'),
+      folder('testkit', '4d618bb6707b76cb4c70b601c6258350b3ea48e7'),
+      folder('testkit/core', 'a7e095341624595204d86e345076995a89f7d7fe'),
+      file('examples/quickstart_test.py', 5_810, '63d5cdc88c67e230d5a4031006883f5e33440119'),
+      file('testkit/__init__.py', 1_287, '3b3fb8b92f2e5488175682a6468f5ee6f1cf7563'),
+      file('testkit/core/__init__.py', 264, '5190eaf2c4c0a7aff6e6b09ea42ff3de9d1e9e88'),
+      file('testkit/core/models.py', 2_596, '98c9893485074f9f3e5c8341285b4db3ccce8f14'),
+      file('pyproject.toml', 1_945, '46375e552aa4e64e377e350269fa225b6233e5f5'),
+      file('uv.lock', 53_388, '6038a05b35912cba45248a0b8b136d391394292f'),
     ]);
     expect(folder_bytes).toBe(65_290);
   });
 
-  it('leave out the hash that the Hub masks in a gated repository, and keep the size', async () => {
+  it('leave out the hash that the Hub masks in a gated repository, and keep the rest', async () => {
     hub.answer(`${TREE}/original`, json(gatedTree));
     hub.answer(`${SIZE}/original`, folderSize(16_062_805_869));
     const { entries } = await list({ path: 'original' });
     expect(entries).toStrictEqual([
-      { path: 'original/consolidated.00.pth', type: 'file', size_bytes: 16_060_621_688 },
-      { path: 'original/params.json', type: 'file', size_bytes: 199 },
-      { path: 'original/tokenizer.model', type: 'file', size_bytes: 2_183_982 },
+      {
+        path: 'original/consolidated.00.pth',
+        type: 'file',
+        size_bytes: 16_060_621_688,
+        git_oid: '38431bc1d77985fa7f3a14653046c9a2916a8d90',
+      },
+      {
+        path: 'original/params.json',
+        type: 'file',
+        size_bytes: 199,
+        git_oid: '0df11e3fad3f9420c84418a4b57cc2e87564d91b',
+      },
+      {
+        path: 'original/tokenizer.model',
+        type: 'file',
+        size_bytes: 2_183_982,
+        git_oid: 'a097ce5a06fce0fa3d685a8cfb175cef243dfde9',
+      },
     ]);
   });
 
-  it('tell an empty file from a size the Hub leaves out', async () => {
+  it('tell an empty file from a size the Hub leaves out, and need no object ID', async () => {
     answerRoot(
       json([
         { type: 'file', path: '__init__.py', size: 0 },
@@ -443,8 +493,8 @@ describe('result', () => {
       [
         '**Type:** model | **Repository:** example-org/example-model | **Revision:** `main` | **Folder:** unet | **Total size:** 7 bytes | **Download base URL:** [files](<https://huggingface.co/example-org/example-model/resolve/main/>)',
         '',
-        '- **Type:** directory | **Path:** original | **Last commit:** `a188f8abd1fd5ee2e60fc5a812a8655217c84133` | **Title:** Upload original/tokenizer.model with huggingface_hub | **Date:** 2024-07-22T08:08:00.000Z',
-        '- **Type:** file | **Path:** model.safetensors | **Size:** 1617824864 bytes | **SHA-256:** `542566a422ae4f3fd23f1ba11add198fca01bbf82e66e6a2857b3f608b1eb9d1` | **Last commit:** `57d207fdeb9f44fffde0a0fd30f2cd792df93de5` | **Title:** Upload WhisperForConditionalGeneration | **Date:** 2024-10-01T08:00:34.000Z',
+        '- **Type:** directory | **Path:** original | **Git object ID:** `5ee7f18fc68fbf6098efcaea6871c72a8c223708` | **Last commit:** `a188f8abd1fd5ee2e60fc5a812a8655217c84133` | **Title:** Upload original/tokenizer.model with huggingface_hub | **Date:** 2024-07-22T08:08:00.000Z',
+        '- **Type:** file | **Path:** model.safetensors | **Size:** 1617824864 bytes | **SHA-256:** `542566a422ae4f3fd23f1ba11add198fca01bbf82e66e6a2857b3f608b1eb9d1` | **Git object ID:** `d31c58c2bcd43b726463567df91f9a2b0581dd8e` | **Last commit:** `57d207fdeb9f44fffde0a0fd30f2cd792df93de5` | **Title:** Upload WhisperForConditionalGeneration | **Date:** 2024-10-01T08:00:34.000Z',
         '',
         `Next page: same arguments, with cursor \`${data.next_cursor}\``,
       ].join('\n'),

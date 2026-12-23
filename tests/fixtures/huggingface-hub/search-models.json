@@ -37,7 +37,33 @@
     ],
     "pipeline_tag": "automatic-speech-recognition",
     "library_name": "transformers",
-    "createdAt": "2024-10-01T07:39:28.000Z"
+    "createdAt": "2024-10-01T07:39:28.000Z",
+    "inferenceProviderMapping": [
+      {
+        "provider": "deepinfra",
+        "providerId": "openai/whisper-large-v3-turbo",
+        "status": "live",
+        "task": "automatic-speech-recognition",
+        "type": "single-model",
+        "isModelAuthor": false
+      },
+      {
+        "provider": "hf-inference",
+        "providerId": "openai/whisper-large-v3-turbo",
+        "status": "live",
+        "task": "automatic-speech-recognition",
+        "type": "single-model",
+        "isModelAuthor": false
+      },
+      {
+        "provider": "primeintellect",
+        "providerId": "openai/whisper-large-v3-turbo",
+        "status": "live",
+        "task": "automatic-speech-recognition",
+        "type": "single-model",
+        "isModelAuthor": false
+      }
+    ]
   },
   {
     "_id": "687954d31ba4287d60fdc4e1",
@@ -66,7 +92,18 @@
     ],
     "pipeline_tag": "sentence-similarity",
     "library_name": "sentence-transformers",
-    "createdAt": "2025-07-17T19:53:55.000Z"
+    "createdAt": "2025-07-17T19:53:55.000Z",
+    "inferenceProviderMapping": [
+      {
+        "provider": "hf-inference",
+        "providerId": "google/embeddinggemma-300m",
+        "status": "live",
+        "task": "sentence-similarity",
+        "performance": { "requestLatencyMs": 1759 },
+        "type": "single-model",
+        "isModelAuthor": false
+      }
+    ]
   },
   {
     "_id": "000000000000000000000001",
@@ -91,7 +128,8 @@
       "region:us",
       "conversational"
     ],
-    "createdAt": "2026-08-13T08:28:40.000Z"
+    "createdAt": "2026-08-13T08:28:40.000Z",
+    "inferenceProviderMapping": []
   },
   {
     "_id": "000000000000000000000002",
@@ -131,7 +169,18 @@
     ],
     "pipeline_tag": "image-text-to-text",
     "library_name": "transformers",
-    "createdAt": "2024-07-08T05:28:49.000Z"
+    "createdAt": "2024-07-08T05:28:49.000Z",
+    "inferenceProviderMapping": [
+      {
+        "provider": "hf-inference",
+        "providerId": "example-lab/InternVL2-1B",
+        "status": "error",
+        "previousStatus": "live",
+        "task": "image-text-to-text",
+        "type": "single-model",
+        "isModelAuthor": false
+      }
+    ]
   },
   {
     "_id": "000000000000000000000004",
@@ -152,7 +201,8 @@
       "region:us"
     ],
     "library_name": "transformers",
-    "createdAt": "2024-07-02T12:26:11.000Z"
+    "createdAt": "2024-07-02T12:26:11.000Z",
+    "inferenceProviderMapping": []
   },
   {
     "_id": "621ffdc136468d709f17ea62",
@@ -174,6 +224,7 @@
     ],
     "pipeline_tag": "zero-shot-image-classification",
     "library_name": "transformers",
-    "createdAt": "2022-03-02T23:29:05.000Z"
+    "createdAt": "2022-03-02T23:29:05.000Z",
+    "inferenceProviderMapping": []
   }
 ]

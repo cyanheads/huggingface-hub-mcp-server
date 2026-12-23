@@ -17,7 +17,9 @@ import recordOtherLicense from '../fixtures/huggingface-hub/record-model-license
 };
 import recordSpace from '../fixtures/huggingface-hub/record-space.json' with { type: 'json' };
 import scanFlagged from '../fixtures/huggingface-hub/scan-flagged.json' with { type: 'json' };
+import { type ShownScores, shownScores, takeScores } from '../helpers/evaluation-content.js';
 import {
+  type Answer,
   advertisedInput,
   callTool,
   type Data,
@@ -66,6 +68,8 @@ const OTHER_LICENSE =
 const GATED =
   'This repository is gated. Its metadata, README, and file list are readable here; its other files and its branches and tags are not, and need approval on huggingface.co.';
 const SCAN_FAILED = 'The security scan could not be read. Call hfhub_get_repo again to retry.';
+const newerVersion = (id: string) =>
+  `The author names ${id} as a newer version of this model. To see whether another follows it, call hfhub_get_repo with that ID.`;
 
 /** The label of each output field, under the group of `content[]` that shows it. */
 const GROUPS: Record<string, Record<string, string>> = {
@@ -89,6 +93,7 @@ const GROUPS: Record<string, Record<string, string>> = {
     parameter_count: 'Parameters',
     parameters_by_dtype: 'Parameters by dtype',
     safetensors_bytes: 'Safetensors size',
+    gguf_file_parameter_count: 'Parameters in one GGUF file',
     size_category: 'Rows',
     main_branch_bytes: 'Main branch size',
     stored_bytes_all_revisions: 'Stored across all revisions',
@@ -116,6 +121,7 @@ const GROUPS: Record<string, Record<string, string>> = {
     app_url: 'App',
     base_model_relation: 'Base model relation',
     base_models: 'Base models',
+    newer_version: 'Newer version',
     training_datasets: 'Training datasets',
     derived_model_counts: 'Derived models',
     models: 'Models',
@@ -132,13 +138,34 @@ interface ShownRecord {
   /** Fields under each heading, those above the first one as `top`. */
   groups: Record<string, ShownFields>;
   notice?: string | undefined;
+  providers?: { fields: ShownFields; entries: ShownFields[] } | undefined;
   repo_id: string;
   scan?: { fields: ShownFields; files: ShownFields[] } | undefined;
+  scores: Record<string, ShownScores>;
 }
+
+/** The label of each field of an inference provider. */
+const PROVIDER_LABELS = {
+  provider: 'Provider',
+  status: 'Status',
+  task: 'Task',
+  provider_model_id: 'Provider model ID',
+  adapter: 'Adapter',
+};
 
 /** What `content[]` must show for a record: every field it has, and no other. */
 function shown(data: Data<typeof getRepo>): ShownRecord {
-  const { description, gguf, notice, repo_id, security_scan, ...rest } = data;
+  const {
+    description,
+    evaluation_results,
+    gguf,
+    inference_providers,
+    leaderboard,
+    notice,
+    repo_id,
+    security_scan,
+    ...rest
+  } = data;
   const { derived_model_counts, license_link, parameters_by_dtype, stored_bytes_all_revisions } =
     rest;
   const flat: Record<string, unknown> = {
@@ -146,6 +173,9 @@ function shown(data: Data<typeof getRepo>): ShownRecord {
     ...(gguf && {
       ...('architecture' in gguf && { gguf_architecture: gguf.architecture }),
       ...('context_length' in gguf && { gguf_context_length: gguf.context_length }),
+      ...('file_parameter_count' in gguf && {
+        gguf_file_parameter_count: gguf.file_parameter_count,
+      }),
     }),
     ...(parameters_by_dtype && {
       parameters_by_dtype: parameters_by_dtype.map(({ count, dtype }) => `${dtype} ${count}`),
@@ -173,6 +203,10 @@ function shown(data: Data<typeof getRepo>): ShownRecord {
     description,
     groups,
     notice,
+    providers: inference_providers && {
+      fields: { Providers: String(inference_providers.length) },
+      entries: inference_providers.map((entry) => shownAs(entry, PROVIDER_LABELS)),
+    },
     repo_id,
     scan: security_scan && {
       fields: {
@@ -181,22 +215,25 @@ function shown(data: Data<typeof getRepo>): ShownRecord {
       },
       files: security_scan.flagged_files.map(({ level, path }) => ({ Path: path, Level: level })),
     },
+    scores: shownScores({ evaluation_results, leaderboard }),
   };
 }
 
 /** Reads the `content[]` of a record. */
 function readContent([result = '', trailer = '']: readonly string[]): ShownRecord {
-  const [title, ...lines] = readMarkdown(result);
+  const { rest, scores } = takeScores(readMarkdown(result));
+  const [title, ...lines] = rest;
   if (title?.kind !== 'heading') throw new Error('content[] does not open with the ID.');
-  const record: ShownRecord = { repo_id: title.text, groups: {} };
+  const record: ShownRecord = { repo_id: title.text, groups: {}, scores };
   let current: ShownFields = {};
   record.groups.top = current;
   for (const { fields, kind, text } of lines) {
     if (kind === 'heading') {
       current = {};
       if (text === 'Security scan') record.scan = { fields: current, files: [] };
+      else if (text === 'Inference providers') record.providers = { fields: current, entries: [] };
       else record.groups[text] = current;
-    } else if (kind === 'item') record.scan?.files.push(fields);
+    } else if (kind === 'item') (record.scan?.files ?? record.providers?.entries)?.push(fields);
     else if (Object.keys(fields).length > 0) Object.assign(current, fields);
     else record.description = text;
   }
@@ -232,7 +269,7 @@ describe('definition', () => {
       name: 'hfhub_get_repo',
       title: 'Get Hub repository',
       description:
-        "Read one public model, dataset, or Space on the Hugging Face Hub: declared license and its link, current commit, size, likes, papers, and every tag. Models and datasets add gating, downloads, and languages. Models also add task, library, parameter counts, base models, training datasets, and counts of derived models. Datasets also add tasks, row-count bucket, modalities, and formats. Spaces add SDK and version, entry file, hardware, running state, app URL, and linked models and datasets. Set security_scan to true to include files the Hub's malware and pickle scanners flagged. An old or re-cased ID resolves to the current one. Read the README with hfhub_read_card, a license or configuration file with hfhub_read_file, and list files with hfhub_list_files.",
+        "Read one public model, dataset, or Space on the Hugging Face Hub: declared license and its link, current commit, size, likes, papers, and every tag. Models and datasets add gating, downloads, and languages. Models also add task, library, parameter counts, base models, a newer version the author names, training datasets, counts of derived models, and the hosted APIs that serve the model. Datasets also add tasks, row-count bucket, modalities, and formats. Spaces add SDK and version, entry file, hardware, running state, app URL, and linked models and datasets. Set security_scan to true to include files the Hub's malware and pickle scanners flagged, and evaluation_results to true for the benchmark scores of a model or the leaderboard of a benchmark dataset. An old or re-cased ID resolves to the current one. Read the README with hfhub_read_card, a license or configuration file with hfhub_read_file, and list files with hfhub_list_files.",
       annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     });
   });
@@ -256,6 +293,9 @@ describe('definition', () => {
       repo_type: described({ type: 'string', enum: ['model', 'dataset', 'space'] }),
       repo_id: described({ type: 'string' }),
       security_scan: described({ type: 'boolean', default: false }),
+      evaluation_results: described({ type: 'boolean', default: false }),
+      evaluation_limit: described({ type: 'integer', minimum: 1, default: 25 }),
+      leaderboard_task: described({ type: 'string', maxLength: 200 }),
     });
   });
 });
@@ -287,6 +327,7 @@ describe('request', () => {
         'gguf',
         'baseModels',
         'childrenModelCount',
+        'inferenceProviderMapping',
       ],
     ],
     [
@@ -400,6 +441,12 @@ describe('a model', () => {
         { relation: 'drafter', count: 0 },
         { relation: 'finetune', count: 3_325 },
       ],
+      inference_providers: ['amazon-bedrock', 'coreweave', 'deepinfra'].map((provider) => ({
+        provider,
+        provider_model_id: 'meta-llama/llama-3.1-8b-instruct',
+        task: 'conversational',
+        status: 'live',
+      })),
       notice: GATED,
     });
   });
@@ -426,6 +473,12 @@ describe('a model', () => {
         '**Base model relation:** finetune | **Base models:** meta-llama/Llama-3.1-8B | **Training datasets:** none | **Derived models:** adapter 3177, merge 106, quantized 1026, drafter 0, finetune 3325',
         '**Languages:** en, de, th | **arXiv IDs:** none | **DOIs:** none',
         '',
+        '### Inference providers',
+        '**Providers:** 3',
+        '- **Provider:** amazon-bedrock | **Status:** live | **Task:** conversational | **Provider model ID:** meta-llama/llama-3.1-8b-instruct',
+        '- **Provider:** coreweave | **Status:** live | **Task:** conversational | **Provider model ID:** meta-llama/llama-3.1-8b-instruct',
+        '- **Provider:** deepinfra | **Status:** live | **Task:** conversational | **Provider model ID:** meta-llama/llama-3.1-8b-instruct',
+        '',
         '### Tags',
         '**Tags:** base_model:meta-llama/Llama-3.1-8B, base_model:finetune:meta-llama/Llama-3.1-8B, license:llama3.1, region:us',
         '**Card keys not shown:** extra_gated_prompt, extra_gated_fields, extra_gated_button_content',
@@ -437,20 +490,24 @@ describe('a model', () => {
     );
   });
 
-  it('counts its parameters from GGUF files when it has no others, without their template', async () => {
+  it('gives what one GGUF file states apart from the model, without its template', async () => {
     const { blocks, data } = await readRecord(recordGguf);
     expect(data).toMatchObject({
-      parameter_count: 8_030_261_312,
-      gguf: { architecture: 'llama', context_length: 131_072 },
+      gguf: {
+        architecture: 'llama',
+        context_length: 131_072,
+        file_parameter_count: 8_030_261_312,
+      },
       languages: ['en', 'de'],
       licenses: ['llama3.1'],
       unlisted_card_keys: ['quantized_by'],
     });
-    expect(Object.keys(data.gguf ?? {}).sort()).toEqual(['architecture', 'context_length']);
+    expect(Object.keys(data.gguf ?? {})).toHaveLength(3);
     for (const absent of [
       'base_models',
       'downloads_all_time',
       'library',
+      'parameter_count',
       'parameters_by_dtype',
       'safetensors_bytes',
       'trending_score',
@@ -460,14 +517,73 @@ describe('a model', () => {
     expect(blocks.join('\n')).not.toContain('bos_token');
   });
 
-  it('counts its parameters from safetensors files when it has both kinds', async () => {
+  it('has every inference provider the Hub lists, one line each, whatever its status', async () => {
+    const task = 'text-to-image';
+    const { blocks, data } = await readRecord({
+      id: REPO,
+      inferenceProviderMapping: {
+        'fal-ai': { status: 'live', providerId: 'fal-ai/image/lora', task, adapter: 'lora' },
+        replicate: { status: 'error', providerId: 'a/b', task, isModelAuthor: false },
+        cohere: {},
+      },
+    });
+    expect(data.inference_providers).toStrictEqual([
+      {
+        provider: 'fal-ai',
+        provider_model_id: 'fal-ai/image/lora',
+        task,
+        status: 'live',
+        adapter: 'lora',
+      },
+      { provider: 'replicate', provider_model_id: 'a/b', task, status: 'error' },
+      { provider: 'cohere' },
+    ]);
+    expect(blocks[0]).toContain(
+      [
+        '### Inference providers',
+        '**Providers:** 3',
+        '- **Provider:** fal-ai | **Status:** live | **Task:** text-to-image | **Provider model ID:** fal-ai/image/lora | **Adapter:** lora',
+        '- **Provider:** replicate | **Status:** error | **Task:** text-to-image | **Provider model ID:** a/b',
+        '- **Provider:** cohere',
+      ].join('\n'),
+    );
+  });
+
+  it('tells no inference provider from a list it cannot read', async () => {
+    const none = await readRecord({ id: REPO, inferenceProviderMapping: {} });
+    expect(none.data.inference_providers).toEqual([]);
+    expect(none.blocks[0]).toContain('### Inference providers\n**Providers:** 0\n');
+    expect(none.data.notice).toBe(NO_LICENSE);
+  });
+
+  it.each([[null], ['live'], [{ cohere: 'live' }]])(
+    'gives the record without the inference providers when they are %j',
+    async (inferenceProviderMapping) => {
+      const { blocks, data } = await readRecord({ id: REPO, likes: 3, inferenceProviderMapping });
+      expect(data.likes).toBe(3);
+      expect(data).not.toHaveProperty('inference_providers');
+      expect(blocks[0]).not.toContain('Inference providers');
+    },
+  );
+
+  it.each(['dataset', 'space'])('alone has inference providers, not a %s', async (type) => {
+    const mapping = { cohere: { status: 'live' } };
+    const { data } = await readRecord({ id: REPO, inferenceProviderMapping: mapping }, type);
+    expect(data.repo_id).toBe(REPO);
+    expect(data).not.toHaveProperty('inference_providers');
+    expect(hub.requests()[0]?.searchParams.getAll('expand[]')).not.toContain(
+      'inferenceProviderMapping',
+    );
+  });
+
+  it('counts its parameters from safetensors files alone when it has both kinds', async () => {
     const { data } = await readRecord({
       id: REPO,
       safetensors: { total: 5 },
       gguf: { total: 7, architecture: 'whisper' },
     });
     expect(data.parameter_count).toBe(5);
-    expect(data.gguf).toStrictEqual({ architecture: 'whisper' });
+    expect(data.gguf).toStrictEqual({ architecture: 'whisper', file_parameter_count: 7 });
   });
 
   it('declares other as its license, with a name and a link', async () => {
@@ -771,6 +887,53 @@ describe('notice', () => {
   });
 });
 
+describe('newer_version', () => {
+  const cardData = { new_version: 'https://huggingface.co/example-org/next-model' };
+
+  it('gives the model the author names, and a notice that says how to go on', async () => {
+    const { data } = await readRecord({ id: REPO, tags: ['license:mit'], cardData });
+    expect(data).toMatchObject({
+      newer_version: 'example-org/next-model',
+      unlisted_card_keys: [],
+      notice: newerVersion('example-org/next-model'),
+    });
+    expect(paths()).toEqual([PATH]);
+  });
+
+  it('has its notice after those about the model itself', async () => {
+    hub.answer(PATH, json({ id: REPO, tags: ['license:other'], gated: 'manual', cardData }));
+    hub.answer(`${PATH}/scan`, new Response('', { status: 404 }));
+    const { data } = await read({ ...ARGS, security_scan: true });
+    expect(data.notice).toBe(
+      `${OTHER_LICENSE} ${GATED} ${SCAN_FAILED} ${newerVersion('example-org/next-model')}`,
+    );
+  });
+
+  it.each(['Example-Org/Old-Name', 'EXAMPLE-ORG/example'])(
+    'is absent, with its notice, when a renamed model names itself as %s',
+    async (new_version) => {
+      hub.answer('/api/models/example-org/old-name', movedTo(PATH));
+      hub.answer(PATH, json({ id: REPO, tags: ['license:mit'], cardData: { new_version } }));
+      const { data } = await read({ ...ARGS, repo_id: 'example-org/old-name' });
+      expect(data).toMatchObject({
+        repo_id: REPO,
+        requested_id: 'example-org/old-name',
+        unlisted_card_keys: ['new_version'],
+      });
+      expect(data).not.toHaveProperty('newer_version');
+      expect(data).not.toHaveProperty('notice');
+    },
+  );
+
+  it.each(['dataset', 'space'])('is absent, with its notice, from a %s', async (type) => {
+    const card = { license: 'mit', ...cardData };
+    const { data } = await readRecord({ id: REPO, tags: ['license:mit'], cardData: card }, type);
+    expect(data.unlisted_card_keys).toEqual(['new_version']);
+    expect(data).not.toHaveProperty('newer_version');
+    expect(data).not.toHaveProperty('notice');
+  });
+});
+
 describe('security_scan', () => {
   const SCAN = `${PATH}/scan`;
   const WITH_SCAN = { ...ARGS, security_scan: true };
@@ -894,6 +1057,25 @@ describe('security_scan', () => {
   });
 });
 
+describe('evaluation_results', () => {
+  it('puts its notice after that of a failed scan and before that of a newer version', async () => {
+    const record = { id: REPO, gated: 'auto', cardData: { new_version: 'example-org/next' } };
+    const either: Answer = ({ searchParams }) =>
+      searchParams.getAll('expand[]').join() === 'evalResults'
+        ? new Response('', { status: 403 })
+        : Response.json(record);
+    hub.answer(PATH, either, either);
+    hub.answer(`${PATH}/scan`, new Response('', { status: 403 }));
+    const { data } = await read({ ...ARGS, security_scan: true, evaluation_results: true });
+    const SCORES_FAILED =
+      'The evaluation results could not be read. Call hfhub_get_repo again to retry.';
+    expect(data.notice).toBe(
+      `${NO_LICENSE} ${GATED} ${SCAN_FAILED} ${SCORES_FAILED} ${newerVersion('example-org/next')}`,
+    );
+    expect(paths()).toHaveLength(3);
+  });
+});
+
 describe('text that looks like Markdown', () => {
   const LINK = 'https://example.com/a (b)/<c>\\d?e=*f*&amp;g=[h]_i_';
   const base = {
@@ -918,13 +1100,21 @@ describe('text that looks like Markdown', () => {
       ...base,
       ...downloads,
       tags: tags('dataset'),
-      cardData: { ...card, language: [HOSTILE_TEXT, 'en'] },
+      cardData: { ...card, language: [HOSTILE_TEXT, 'en'], new_version: 'example-org/_next__2_' },
       pipeline_tag: HOSTILE_TEXT,
       library_name: HOSTILE_TEXT,
       safetensors: { total: 5, totalFileSize: 6, parameters: { [HOSTILE_TEXT]: 5, F32: 0 } },
       gguf: { architecture: HOSTILE_TEXT, context_length: 7 },
       baseModels: { relation: HOSTILE_TEXT, models: [{ id: HOSTILE_TEXT }, { id: 'x' }] },
       childrenModelCount: { [HOSTILE_TEXT]: 8 },
+      inferenceProviderMapping: {
+        [HOSTILE_TEXT]: {
+          providerId: HOSTILE_TEXT,
+          status: HOSTILE_TEXT,
+          task: HOSTILE_TEXT,
+          adapter: HOSTILE_TEXT,
+        },
+      },
     },
     dataset: {
       ...base,
@@ -959,18 +1149,39 @@ describe('text that looks like Markdown', () => {
     },
   };
 
-  /** Reads a record of hostile text under an old ID, with a scan, so that every field has a value. */
+  /** Reads a record of hostile text under an old ID, with a scan and scores, so that every field has a value. */
   async function readHostile(repo_type: string) {
     const current = `/api/${repo_type}s/${REPO}`;
     const former = `/api/${repo_type}s/example-org/old-name`;
-    hub.answer(former, movedTo(current));
+    const score = { value: 1, notes: HOSTILE_TEXT, source: { name: HOSTILE_TEXT, url: LINK } };
+    const dataset = { id: HOSTILE_TEXT, task_id: HOSTILE_TEXT };
+    // A model's record and its results are two requests to one address. Each reads its own part of this answer.
+    const body = json({
+      id: REPO,
+      ...HOSTILE[repo_type],
+      evalResults: [{ data: { ...score, dataset } }],
+    });
+    const times = repo_type === 'model' ? [body, body] : [body];
+    hub.answer(former, ...times.map(() => movedTo(current)));
+    hub.answer(current, ...times);
+    if (repo_type === 'dataset') {
+      hub.answer(`${former}/leaderboard`, movedTo(`${current}/leaderboard`));
+      hub.answer(
+        `${current}/leaderboard`,
+        json([{ ...score, rank: 1, modelId: HOSTILE_TEXT, lower_is_better: true }]),
+      );
+    }
     hub.answer(`${former}/scan`, movedTo(`${current}/scan`));
-    hub.answer(current, json({ id: REPO, ...HOSTILE[repo_type] }));
     hub.answer(
       `${current}/scan`,
       json({ scansDone: true, filesWithIssues: [{ path: HOSTILE_TEXT, level: HOSTILE_TEXT }] }),
     );
-    return await read({ repo_type, repo_id: 'example-org/old-name', security_scan: true });
+    return await read({
+      repo_type,
+      repo_id: 'example-org/old-name',
+      security_scan: true,
+      evaluation_results: repo_type !== 'space',
+    });
   }
 
   it.each(['model', 'dataset', 'space'])('is unchanged in the fields of a %s', async (type) => {
@@ -1027,7 +1238,6 @@ describe('failures', () => {
     ['model', 'example-org/a--b', []],
     ['model', 'example-org/example.git', []],
     ['model', 'https://example.com/example-org/example', []],
-    ['model', 'http://huggingface.co/example-org/example', []],
     ['model', HOSTILE_LINE, []],
     // Both types are named.
     ['model', `datasets/${REPO}`, ['dataset', 'model']],

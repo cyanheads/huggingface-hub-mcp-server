@@ -7,7 +7,11 @@
 
 import { readFileSync } from 'node:fs';
 import errors from '../fixtures/huggingface-hub/errors.json' with { type: 'json' };
+import evaluationModel from '../fixtures/huggingface-hub/evaluation-model.json' with {
+  type: 'json',
+};
 import { MISSING_REPO } from '../fixtures/huggingface-hub/example-calls.js';
+import leaderboard from '../fixtures/huggingface-hub/leaderboard.json' with { type: 'json' };
 import recordDataset from '../fixtures/huggingface-hub/record-dataset.json' with { type: 'json' };
 import recordModel from '../fixtures/huggingface-hub/record-model.json' with { type: 'json' };
 import recordSpace from '../fixtures/huggingface-hub/record-space.json' with { type: 'json' };
@@ -37,6 +41,19 @@ const READ_TOKEN = {
   auth: { type: 'access_token', accessToken: { displayName: 'read', role: 'read' } },
 };
 
+/** The one account there is. A search by any other author matches nothing. */
+const ORGANIZATION = 'example-org';
+
+/** The overview of an account, whose name the Hub finds in any case. */
+function accountAt(pathname: string): Response | undefined {
+  const [, kind, name] = /^\/api\/(organizations|users)\/([^/]+)\/overview$/.exec(pathname) ?? [];
+  if (kind === 'users') return new Response(errors.userNotFound.body, errors.userNotFound);
+  if (kind === undefined) return;
+  return name?.toLowerCase() === ORGANIZATION
+    ? Response.json({ name: ORGANIZATION })
+    : new Response(errors.organizationNotFound.body, errors.organizationNotFound);
+}
+
 /** The JSON behind each API path, by the first pattern that fits. */
 const API_BODIES: readonly (readonly [path: RegExp, body: object])[] = [
   [/^\/api\/whoami-v2$/, READ_TOKEN],
@@ -46,6 +63,7 @@ const API_BODIES: readonly (readonly [path: RegExp, body: object])[] = [
   [/^\/api\/models-tags-by-type$/, modelTags],
   [/^\/api\/datasets-tags-by-type$/, datasetTags],
   [/^\/api\/\w+\/[^/]+(?:\/[^/]+)?\/scan$/, scan],
+  [/^\/api\/datasets\/[^/]+\/[^/]+\/leaderboard$/, leaderboard],
   [/^\/api\/\w+\/[^/]+(?:\/[^/]+)?\/refs$/, refs],
   [/^\/api\/\w+\/[^/]+(?:\/[^/]+)?\/treesize\//, { path: '/', size: 7 }],
   [/^\/api\/\w+\/[^/]+(?:\/[^/]+)?\/tree\//, tree],
@@ -67,10 +85,17 @@ export function answerFor(url: URL): Response | undefined {
       { headers: { 'content-type': 'text/plain; charset=utf-8', 'x-repo-commit': COMMIT } },
     );
   }
+  // A model's results are asked for at the address of its record.
+  if (searchParams.getAll('expand[]').join() === 'evalResults') {
+    return Response.json(evaluationModel);
+  }
+  const account = accountAt(pathname);
+  if (account) return account;
   const body = API_BODIES.find(([path]) => path.test(pathname))?.[1];
   if (!body) return;
   if (!searchParams.has('limit')) return Response.json(body);
-  if (searchParams.has('cursor')) return Response.json([]);
+  const isOtherAuthor = (searchParams.get('author') ?? ORGANIZATION) !== ORGANIZATION;
+  if (searchParams.has('cursor') || isOtherAuthor) return Response.json([]);
   const next = new URL(url);
   next.searchParams.set('cursor', 'bmV4dA==');
   return Response.json(body, { headers: { link: `<${next.href}>; rel="next"` } });

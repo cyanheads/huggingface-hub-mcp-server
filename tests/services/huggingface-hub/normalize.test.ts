@@ -76,6 +76,7 @@ describe('model rows', () => {
         parameter_count: 808_878_080,
         base_model_relation: 'finetune',
         base_models: ['openai/whisper-large-v3'],
+        live_providers: ['deepinfra', 'hf-inference', 'primeintellect'],
         downloads_30d: 4_463_707,
         downloads_all_time: 134_095_229,
         likes: 3_562,
@@ -90,6 +91,7 @@ describe('model rows', () => {
         licenses: ['gemma'],
         gated: 'manual',
         parameter_count: 302_863_104,
+        live_providers: ['hf-inference'],
         downloads_30d: 1_500_350,
         downloads_all_time: 24_076_211,
         likes: 2_161,
@@ -103,6 +105,7 @@ describe('model rows', () => {
         gated: 'no',
         base_model_relation: 'quantized',
         base_models: ['Qwen/Qwen3.8-27B'],
+        live_providers: [],
         downloads_30d: 8_680_281,
         downloads_all_time: 37_468_977,
         likes: 6_253,
@@ -119,6 +122,7 @@ describe('model rows', () => {
         parameter_count: 938_158_976,
         base_model_relation: 'merge',
         base_models: ['example-lab/InternViT-300M-448px', 'Qwen/Qwen2-0.5B-Instruct'],
+        live_providers: [],
         downloads_30d: 775_522,
         downloads_all_time: 12_820_087,
         likes: 84,
@@ -131,6 +135,7 @@ describe('model rows', () => {
         library: 'transformers',
         licenses: ['cdla-permissive-2.0', 'apache-2.0'],
         gated: 'no',
+        live_providers: [],
         downloads_30d: 1_856_602,
         downloads_all_time: 30_791_875,
         likes: 229,
@@ -144,6 +149,7 @@ describe('model rows', () => {
         library: 'transformers',
         licenses: [],
         gated: 'no',
+        live_providers: [],
         downloads_30d: 14_963_179,
         downloads_all_time: 737_560_525,
         likes: 1_063,
@@ -178,6 +184,35 @@ describe('model rows', () => {
   it('reads licenses from tags that start with license:, whole value included', () => {
     const tags = ['mit', 'license:other', 'sublicense:x', 'license:a:b', 'LICENSE:mit'];
     expect(modelRow({ tags }).licenses).toEqual(['other', 'a:b']);
+  });
+
+  it.each<[string, object[], string[]]>([
+    [
+      'live alone, in Hub order',
+      [
+        { provider: 'wavespeed', status: 'live' },
+        { provider: 'replicate', status: 'staging' },
+        { provider: 'fal-ai', status: 'error', previousStatus: 'live' },
+        { provider: 'deepinfra', status: 'live' },
+      ],
+      ['wavespeed', 'deepinfra'],
+    ],
+    ['none, when each is in error', [{ provider: 'hf-inference', status: 'error' }], []],
+    ['none, when there is none', [], []],
+  ])('names the providers that are %s', (_case, inferenceProviderMapping, live) => {
+    expect(modelRow({ inferenceProviderMapping })).toStrictEqual({
+      repo_id: 'a/b',
+      licenses: [],
+      live_providers: live,
+    });
+  });
+
+  it.each<[string, unknown]>([
+    ['the Hub sends null', null],
+    ['an entry has no name', [{ status: 'live' }, { provider: 'groq', status: 'live' }]],
+    ['an entry has no status', [{ provider: 'cohere' }, { provider: 'groq', status: 'live' }]],
+  ])('does not say which providers are live when %s', (_case, inferenceProviderMapping) => {
+    expect(modelRow({ inferenceProviderMapping })).toStrictEqual({ repo_id: 'a/b', licenses: [] });
   });
 });
 
@@ -407,6 +442,12 @@ describe('model records', () => {
         { relation: 'drafter', count: 0 },
         { relation: 'finetune', count: 3_325 },
       ],
+      inference_providers: ['amazon-bedrock', 'coreweave', 'deepinfra'].map((provider) => ({
+        provider,
+        provider_model_id: 'meta-llama/llama-3.1-8b-instruct',
+        task: 'conversational',
+        status: 'live',
+      })),
     });
   });
 
@@ -441,16 +482,16 @@ describe('model records', () => {
     });
   });
 
-  it('counts parameters from safetensors, else from GGUF', () => {
-    const gguf = { total: 8_030_261_312, architecture: 'llama', context_length: 131_072 };
-    expect(modelRecord({ gguf }).parameter_count).toBe(8_030_261_312);
+  it('never takes the count of one GGUF file for the model', () => {
+    // As the Hub answers for a 35B model whose repository also holds a LoRA adapter.
+    const gguf = { total: 26_817_024, architecture: 'qwen4exp' };
+    const record = modelRecord({ gguf });
+    expect(record).not.toHaveProperty('parameter_count');
+    expect(record.gguf?.file_parameter_count).toBe(26_817_024);
     expect(modelRecord({ gguf, safetensors: { total: 5 } }).parameter_count).toBe(5);
-    expect(modelRecord({ gguf, safetensors: { totalFileSize: 9 } }).parameter_count).toBe(
-      8_030_261_312,
-    );
   });
 
-  it('keeps the GGUF architecture and context length, and drops the rest of the block', () => {
+  it('keeps the GGUF architecture, context length, and count, and drops the rest of the block', () => {
     expect(
       modelRecord({
         gguf: {
@@ -461,11 +502,13 @@ describe('model records', () => {
           chat_template: '{{ messages }}',
         },
       }).gguf,
-    ).toStrictEqual({ architecture: 'llama', context_length: 131_072 });
-    expect(modelRecord({ gguf: { architecture: 'whisper', total: 7 } }).gguf).toStrictEqual({
-      architecture: 'whisper',
+    ).toStrictEqual({
+      architecture: 'llama',
+      context_length: 131_072,
+      file_parameter_count: 8_030_261_312,
     });
-    expect(modelRecord({ gguf: { total: 7 } })).not.toHaveProperty('gguf');
+    expect(modelRecord({ gguf: { total: 7 } }).gguf).toStrictEqual({ file_parameter_count: 7 });
+    expect(modelRecord({ gguf: { chat_template: '{{ messages }}' } })).not.toHaveProperty('gguf');
   });
 
   it.each([
@@ -476,6 +519,38 @@ describe('model records', () => {
     ['a list with null and a number', [null, 'en', 7], ['en']],
   ])('reads card languages given as %s', (_case, language, languages) => {
     expect(modelRecord({ cardData: { language } }).languages).toEqual(languages);
+  });
+
+  it('gives every inference provider in Hub order, whatever its status, with what the Hub says of it', () => {
+    const task = 'text-to-image';
+    expect(
+      modelRecord({
+        inferenceProviderMapping: {
+          wavespeed: { status: 'live', providerId: 'w/lora', task, adapter: 'lora' },
+          'fal-ai': { status: 'error', providerId: 'fal-ai/image', task, isModelAuthor: true },
+          cohere: {},
+        },
+      }).inference_providers,
+    ).toStrictEqual([
+      {
+        provider: 'wavespeed',
+        provider_model_id: 'w/lora',
+        task,
+        status: 'live',
+        adapter: 'lora',
+      },
+      { provider: 'fal-ai', provider_model_id: 'fal-ai/image', task, status: 'error' },
+      { provider: 'cohere' },
+    ]);
+  });
+
+  it('tells a model without inference providers from one the Hub says nothing about', () => {
+    expect(modelRecord({ inferenceProviderMapping: {} }).inference_providers).toEqual([]);
+    for (const mapping of [undefined, null, 'live', { cohere: null }]) {
+      expect(modelRecord({ inferenceProviderMapping: mapping })).not.toHaveProperty(
+        'inference_providers',
+      );
+    }
   });
 });
 
@@ -678,6 +753,63 @@ describe('unlisted_card_keys', () => {
   });
 });
 
+describe('newer_version', () => {
+  const source: RecordSource = {
+    ...SOURCE,
+    repo_id: 'example-org/current-name',
+    requested_id: 'example-org/former-name',
+  };
+  const read = (new_version: unknown) => {
+    const record = modelRecord({ cardData: { new_version, quantized_by: 'x' } }, source);
+    return { newer: record.newer_version, unlisted: record.unlisted_card_keys };
+  };
+
+  it.each([
+    ['an ID', 'mistralai/Mistral-7B-Instruct-v0.3', 'mistralai/Mistral-7B-Instruct-v0.3'],
+    ['an ID with spaces around it', ' example-org/next_1.5 \n', 'example-org/next_1.5'],
+    ['a two-letter account', 'KB/next', 'KB/next'],
+    ['an address', 'https://huggingface.co/example-org/next', 'example-org/next'],
+    ['an address without a scheme', 'hf.co/example-org/next/', 'example-org/next'],
+    ['a longer name than its own', 'example-org/current-name-2', 'example-org/current-name-2'],
+  ])('is %s, which leaves the key out of the unlisted ones', (_case, value, id) => {
+    expect(read(value)).toEqual({ newer: id, unlisted: ['quantized_by'] });
+  });
+
+  it.each<[string, unknown]>([
+    ['its own ID', 'example-org/current-name'],
+    ['its own ID in another case', 'Example-Org/CURRENT-name'],
+    ['its own address', 'https://huggingface.co/example-org/current-name'],
+    ['the ID that was asked for', 'example-org/former-name'],
+    ['the ID that was asked for, in another case', 'EXAMPLE-ORG/Former-Name'],
+    ['a list', ['example-org/next']],
+    ['a number', 2],
+    ['an object', { id: 'example-org/next' }],
+    ['prose', 'See example-org/next instead'],
+    ['a word', 'soon'],
+    ['not applicable', 'N/A'],
+    ['the address of an account', 'https://huggingface.co/example-org'],
+    ['the address of a dataset', 'https://huggingface.co/datasets/example-org/next'],
+    ['the address of another site', 'https://github.com/example-org/next'],
+    ['the address of another site, without a scheme', 'example.com/next'],
+    ['blank', ' '],
+    ['very long', `example-org/${'a'.repeat(100_000)}`],
+  ])('is absent, and the key unlisted, when the card gives %s', (_case, value) => {
+    expect(read(value)).toEqual({ newer: undefined, unlisted: ['new_version', 'quantized_by'] });
+  });
+
+  it('is absent, and the key not unlisted, when the card gives null', () => {
+    expect(read(null)).toEqual({ newer: undefined, unlisted: ['quantized_by'] });
+  });
+
+  it('is absent from a dataset and a Space, which list the key', () => {
+    const cardData = { new_version: 'example-org/next' };
+    for (const record of [datasetRecord({ cardData }), spaceRecord({ cardData })]) {
+      expect(record).not.toHaveProperty('newer_version');
+      expect(record.unlisted_card_keys).toEqual(['new_version']);
+    }
+  });
+});
+
 describe('toStringList', () => {
   it.each([
     ['text', 'mit', ['mit']],
@@ -722,21 +854,41 @@ describe('toSecurityScan', () => {
 describe('toTreeEntry', () => {
   it('reads files and folders, with a hash on LFS files and no size on folders', () => {
     expect(TreeSchema.parse(tree).map(toTreeEntry)).toStrictEqual([
-      { path: 'scheduler', type: 'directory' },
-      { path: 'unet', type: 'directory' },
-      { path: '.gitattributes', type: 'file', size_bytes: 1_562 },
-      { path: 'LICENSE.md', type: 'file', size_bytes: 14_109 },
-      { path: 'pipeline.png', type: 'file', size_bytes: 80_188 },
+      {
+        path: 'scheduler',
+        type: 'directory',
+        git_oid: '9a635822cf47a3cf04833cac06ce98d74dd2fd77',
+      },
+      { path: 'unet', type: 'directory', git_oid: '01270685183a62296c9b774b4155895a27084ec2' },
+      {
+        path: '.gitattributes',
+        type: 'file',
+        size_bytes: 1_562,
+        git_oid: '7691f136a2661ab8fa1e9396a024016ae8aa4799',
+      },
+      {
+        path: 'LICENSE.md',
+        type: 'file',
+        size_bytes: 14_109,
+        git_oid: 'af7e355e31c0d976933aa0d06759611151ad8c39',
+      },
+      {
+        path: 'pipeline.png',
+        type: 'file',
+        size_bytes: 80_188,
+        git_oid: '6b1b855d1990dae016602a5855581b4c23cee376',
+      },
       {
         path: 'unet/diffusion_model.safetensors',
         type: 'file',
         size_bytes: 6_938_078_334,
         sha256: '31e35c80fc4829d14f90153f4c74cd59c90b779f6afe05a74cd6120b893f7e5b',
+        git_oid: 'a4e26e69370f72c43e5b5f53879919c86bcd6822',
       },
     ]);
   });
 
-  it('leaves out the hash the Hub masks with asterisks on a gated repository', () => {
+  it('leaves out the hash the Hub masks with asterisks on a gated repository, not the object ID', () => {
     const masked = TreeSchema.parse([
       {
         type: 'file',
@@ -747,7 +899,12 @@ describe('toTreeEntry', () => {
       },
     ]);
     expect(masked.map(toTreeEntry)).toStrictEqual([
-      { path: 'model-00001-of-00004.safetensors', type: 'file', size_bytes: 4_976_698_672 },
+      {
+        path: 'model-00001-of-00004.safetensors',
+        type: 'file',
+        size_bytes: 4_976_698_672,
+        git_oid: 'c7ba9b6b0b1fbd8a1b8b1f4c0b2f3a1d6e5f4a3b',
+      },
     ]);
   });
 
@@ -756,6 +913,7 @@ describe('toTreeEntry', () => {
       {
         path: 'original',
         type: 'directory',
+        git_oid: '5ee7f18fc68fbf6098efcaea6871c72a8c223708',
         last_commit: {
           commit: 'a188f8abd1fd5ee2e60fc5a812a8655217c84133',
           title: 'Upload original/tokenizer.model with huggingface_hub',
@@ -766,6 +924,7 @@ describe('toTreeEntry', () => {
         path: 'README.md',
         type: 'file',
         size_bytes: 21_196,
+        git_oid: '0bbe30273338d7e19f779c1343808e32617e64d1',
         last_commit: {
           commit: '41f01f3fe87f28c78e2fbf8b568835947dd65ed9',
           title: 'Update README.md (#18)',
@@ -777,6 +936,7 @@ describe('toTreeEntry', () => {
         type: 'file',
         size_bytes: 1_617_824_864,
         sha256: '542566a422ae4f3fd23f1ba11add198fca01bbf82e66e6a2857b3f608b1eb9d1',
+        git_oid: 'd31c58c2bcd43b726463567df91f9a2b0581dd8e',
         last_commit: {
           commit: '57d207fdeb9f44fffde0a0fd30f2cd792df93de5',
           title: 'Upload WhisperForConditionalGeneration',
@@ -786,7 +946,7 @@ describe('toTreeEntry', () => {
     ]);
   });
 
-  it('keeps the size of an empty file and leaves out one the Hub does not send', () => {
+  it('keeps the size of an empty file, and leaves out a size and an object ID the Hub does not send', () => {
     const [empty, unknown] = TreeSchema.parse([
       { type: 'file', path: 'empty', size: 0 },
       { type: 'file', path: 'unknown' },

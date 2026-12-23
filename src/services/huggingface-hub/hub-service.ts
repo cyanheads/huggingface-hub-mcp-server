@@ -9,6 +9,14 @@ import { McpError, serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
 import { getServerConfig } from '@/config/server-config.js';
 import { ResponseCache } from './cache.js';
 import {
+  type Leaderboard,
+  LeaderboardSchema,
+  type ModelEvaluation,
+  ModelEvaluationSchema,
+  toLeaderboard,
+  toModelEvaluation,
+} from './evaluation.js';
+import {
   type AnswerReader,
   buildHubUrl,
   type HubAnswer,
@@ -36,11 +44,13 @@ import {
   FolderSizeSchema,
   ModelRecordSchema,
   ModelSchema,
+  OrganizationNameSchema,
   RefsSchema,
   SecurityScanSchema,
   SpaceRecordSchema,
   SpaceSchema,
   TreeSchema,
+  UserNameSchema,
 } from './schemas.js';
 import { readContent } from './text-file.js';
 import type {
@@ -49,6 +59,7 @@ import type {
   DatasetSort,
   ModelRow,
   ModelSearch,
+  NameCheck,
   RefList,
   RepoAddress,
   RepoFile,
@@ -100,6 +111,7 @@ const MODEL_FIELDS = [
   'library_name',
   'safetensors',
   'baseModels',
+  'inferenceProviderMapping',
 ];
 const DATASET_FIELDS = [...SHARED_FIELDS, ...DOWNLOAD_FIELDS, 'description', 'mainSize'];
 const SPACE_FIELDS = [...SHARED_FIELDS, 'sdk', 'runtime', 'models', 'datasets', 'cardData'];
@@ -180,8 +192,12 @@ function toRepoFile(answer: HubAnswer, address: RepoAddress): RepoFile {
   return { address, commit, content: readContent(answer.body), sizeBytes: answer.body.byteLength };
 }
 
-const hasReason = (error: unknown, reason: string): boolean =>
+/** Whether `error` is this server's own failure with that `reason`. */
+export const hasReason = (error: unknown, reason: string): boolean =>
   error instanceof McpError && error.data?.reason === reason;
+
+const toNameCheck = (sent: string, current: string): NameCheck =>
+  current === sent ? { status: 'exact', sent } : { status: 'other', sent, current };
 
 /** How one repository type is searched. */
 interface SearchSpec<Repo extends MaybePrivate, Row> {
@@ -231,6 +247,7 @@ export class HubService {
           ...asWritten(query.tags),
           ['num_parameters', parameterRange(query)],
           ['gated', query.gated],
+          ['inference_provider', query.inferenceProvider],
           ['sort', SORT_KEYS[query.sort]],
           ['limit', query.limit],
           ['cursor', query.hubCursor],
@@ -327,11 +344,104 @@ export class HubService {
     }
   }
 
+  /** Checks a repository ID against the one its record gives. A failure that says nothing about the ID is thrown, so the result is never `unchecked`. */
+  checkRepoId(repo: RepoRef, ctx: Context): Promise<NameCheck> {
+    return this.#checkOnce(apiPath(repo), async () => {
+      try {
+        const { repo_id } = await this.getRepo(repo, ctx);
+        return toNameCheck(repo.id, repo_id);
+      } catch (error) {
+        if (hasReason(error, 'repo_not_found')) return { status: 'missing', sent: repo.id };
+        if (hasReason(error, 'repo_disabled')) return { status: 'disabled', sent: repo.id };
+        throw error;
+      }
+    });
+  }
+
+  /**
+   * Checks the name of a user or an organization, which the Hub finds in any case. It is asked for an organization first, since that takes one request, and for a user when there is none. A failure that says nothing about the name is thrown, as by {@link checkRepoId}.
+   *
+   * @param name - Has the form of a namespace, as `isNamespace()` tells.
+   */
+  checkAccount(name: string, ctx: Context): Promise<NameCheck> {
+    const operation = 'account lookup';
+    const at = (kind: 'organizations' | 'users'): HubRequest => ({
+      account: name,
+      operation,
+      quota: 'api',
+      segments: ['api', kind, name, 'overview'],
+    });
+    const read = (kind: 'organizations' | 'users', schema: z.ZodType<string>) =>
+      this.#http.request(at(kind), { read: (answer) => readJson(answer, schema, operation) }, ctx);
+    // The name is kept under one address, whichever kind of account has it.
+    const load = async (): Promise<string> => {
+      try {
+        return await read('organizations', OrganizationNameSchema);
+      } catch (error) {
+        if (!hasReason(error, 'account_not_found')) throw error;
+        return await read('users', UserNameSchema);
+      }
+    };
+    const { segments } = at('organizations');
+    return this.#checkOnce(segments, async () => {
+      try {
+        const address = urlOf(at('organizations'));
+        return toNameCheck(name, await this.#cache.getOrLoad(address, CONTENT_TTL_MS, load));
+      } catch (error) {
+        if (hasReason(error, 'account_not_found')) return { status: 'missing', sent: name };
+        throw error;
+      }
+    });
+  }
+
   getSecurityScan(repo: RepoRef, ctx: Context): Promise<SecurityScan> {
     const operation = 'security scan';
     return this.#get(
       { operation, quota: 'api', segments: apiPath(repo, 'scan'), target: { repo } },
       (answer) => toSecurityScan(readJson(answer, SecurityScanSchema, operation)),
+      CONTENT_TTL_MS,
+      ctx,
+    );
+  }
+
+  /** The results come from a request of their own, so that a change in them cannot fail the model's record. */
+  getModelEvaluation(id: string, ctx: Context): Promise<ModelEvaluation> {
+    const operation = 'evaluation results';
+    const repo: RepoRef = { type: 'model', id };
+    return this.#get(
+      {
+        operation,
+        quota: 'api',
+        segments: apiPath(repo),
+        query: toQuery(expand(['evalResults'])),
+        target: { repo },
+      },
+      (answer) => toModelEvaluation(readJson(answer, ModelEvaluationSchema, operation)),
+      CONTENT_TTL_MS,
+      ctx,
+    );
+  }
+
+  /**
+   * @param id - A dataset ID with a namespace. The Hub reads `/api/datasets/{name}/leaderboard` as the dataset `{name}/leaderboard`, so an ID without one never reaches its leaderboard, not even by a redirect.
+   * @param task - The Hub picks one when this is undefined, and does not say which.
+   */
+  getLeaderboard(id: string, task: string | undefined, ctx: Context): Promise<Leaderboard> {
+    const operation = 'leaderboard';
+    const repo: RepoRef = { type: 'dataset', id };
+    return this.#get(
+      {
+        operation,
+        quota: 'api',
+        segments: apiPath(repo, 'leaderboard'),
+        query: toQuery([
+          // Without this the Hub can leave derived models out, by a setting of the dataset that its answer does not mention.
+          ['base_model', false],
+          ['task_id', task],
+        ]),
+        target: { repo },
+      },
+      (answer) => toLeaderboard(readJson(answer, LeaderboardSchema, operation)),
       CONTENT_TTL_MS,
       ctx,
     );
@@ -458,6 +568,11 @@ export class HubService {
     this.#http.dispose();
     this.#cache.clear();
     this.#vocabularies.clear();
+  }
+
+  /** Keeps what a check found, a missing name included, for as long as the empty page that raised the question, so that repeating a search spends no more of the quota that every caller shares. */
+  #checkOnce(segments: readonly string[], check: () => Promise<NameCheck>): Promise<NameCheck> {
+    return this.#cache.getOrLoad(`${buildHubUrl(segments).href}#check`, LISTING_TTL_MS, check);
   }
 
   /** Sends a request that never carries `HF_TOKEN`, unless the cache has its result. */

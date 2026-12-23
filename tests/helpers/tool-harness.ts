@@ -29,8 +29,8 @@ import { afterEach, beforeEach, expect, vi } from 'vitest';
 
 const HUB_ORIGIN = 'https://huggingface.co';
 
-/** One scripted answer. A function sees the request's URL and may decide by it. */
-export type Answer = Response | ((url: URL) => Promise<Response> | Response);
+/** One scripted answer. A function sees the request's URL and may decide by it; one that never answers has to end with the request's signal. */
+export type Answer = Response | ((url: URL, signal: AbortSignal) => Promise<Response> | Response);
 
 /** Published tag lists by the Hub's own name. A number answers that list with this HTTP status. */
 export type TagLists = Readonly<Record<string, number | readonly object[]>>;
@@ -103,7 +103,9 @@ export function useHub(): FakeHub {
           match: (request: Request) => matches(request, path),
           respond: (request: Request) => {
             waiting.splice(waiting.indexOf(path), 1);
-            return answer instanceof Response ? answer : answer(new URL(request.url));
+            return answer instanceof Response
+              ? answer
+              : answer(new URL(request.url), request.signal);
           },
         })),
       );
@@ -158,6 +160,18 @@ export function json(body: unknown, { nextCursor }: { nextCursor?: string } = {}
     return Response.json(body, { headers: { link: `<${next.href}>; rel="next"` } });
   };
 }
+
+/** The Hub's redirect from a former or re-cased name to `path`, with the query kept. */
+export const movedTo =
+  (path: string) =>
+  ({ search }: URL): Response =>
+    new Response(null, { status: 307, headers: { location: path + search } });
+
+/** Never answers. Fails with the reason of the request's signal once that aborts, as `fetch` does. */
+export const never = (_url: URL, signal: AbortSignal): Promise<Response> =>
+  new Promise((_resolve, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+  });
 
 /** The Hub's 429 with the wait it names. */
 export const quotaSpent = (seconds: number): Response =>

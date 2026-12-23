@@ -58,5 +58,25 @@
     "drafter": 0,
     "finetune": 3325
   },
-  "usedStorage": 32123357950
+  "usedStorage": 32123357950,
+  "inferenceProviderMapping": {
+    "amazon-bedrock": {
+      "status": "live",
+      "providerId": "meta-llama/llama-3.1-8b-instruct",
+      "task": "conversational",
+      "isModelAuthor": false
+    },
+    "coreweave": {
+      "status": "live",
+      "providerId": "meta-llama/llama-3.1-8b-instruct",
+      "task": "conversational",
+      "isModelAuthor": false
+    },
+    "deepinfra": {
+      "status": "live",
+      "providerId": "meta-llama/llama-3.1-8b-instruct",
+      "task": "conversational",
+      "isModelAuthor": false
+    }
+  }
 }

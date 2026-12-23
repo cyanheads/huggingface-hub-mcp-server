@@ -32,7 +32,7 @@ Tailor suggestions to what's actually missing or stale — don't recite the full
 
 ## Core Rules
 
-- **Logic throws, framework catches.** Tool/resource handlers are pure — throw on failure, no `try/catch`. The exception is an optional extra read (the security scan, the folder size), which is caught so it degrades to a notice and rethrows a cancelled call. Plain `Error` is fine; the framework catches, classifies, and formats. Use error factories (`notFound()`, `validationError()`, etc.) when the error code matters.
+- **Logic throws, framework catches.** Tool/resource handlers are pure — throw on failure, no `try/catch`. The exception is an optional extra read (the security scan, evaluation scores, the folder size, a name check), which goes through `readOptional` so it degrades instead of failing the call and rethrows a cancelled call. Plain `Error` is fine; the framework catches, classifies, and formats. Use error factories (`notFound()`, `validationError()`, etc.) when the error code matters.
 - **Use `ctx.log`** for request-scoped logging. No `console` calls.
 - **Use `ctx.state`** for tenant-scoped storage. Never access persistence directly.
 - **Need input the caller didn't supply?** `return ctx.requestInput(...)` and read `ctx.inputs` when the handler is re-entered. Never `await` for user input mid-handler.
@@ -76,7 +76,7 @@ export const listRefs = tool('hfhub_list_refs', {
 });
 ```
 
-Optional inputs read a blank string as unset, since form clients send `''`. Text that repository authors wrote is escaped or fenced in `format()`.
+Optional inputs read a blank string as unset, since form clients send `''`. Text that repository authors and other contributors wrote is escaped or fenced in `format()`.
 
 ### Server config
 
@@ -117,7 +117,7 @@ Handlers receive a unified `ctx` object. Key properties:
 | `ctx.fail` | Builds the typed error for a `reason` in the tool's `errors[]`. |
 | `ctx.signal` | `AbortSignal` for cancellation. Reaches every Hub request. |
 
-No tool uses `ctx.state`, `ctx.requestInput`, or `ctx.content`; the framework docs cover them.
+No tool uses `ctx.state`, `ctx.requestInput`, or `ctx.content`; the framework docs cover them. None calls `ctx.log` today either: what concerns the whole process (an unused `HF_TOKEN`, the first lowered `limit`) goes to the global `logger` from `@cyanheads/mcp-ts-core/utils`, which never reaches the client.
 
 ---
 
@@ -179,11 +179,15 @@ src/
       hub-token.ts                      # Whether HF_TOKEN may be sent
       cache.ts, vocabulary.ts           # Response cache, tag lists
       identifiers.ts, normalize.ts      # Input parsers, response shaping
+      plain-text.ts                     # Pasted dashes, quotes, and accents
       card.ts, text-file.ts             # README sections, file text
+      evaluation.ts                     # Model results and leaderboards
       schemas.ts, types.ts              # Upstream schemas, domain types
   mcp-server/
     tools/
       definitions/[tool-name].tool.ts   # The nine tools
+      evaluation.ts                     # Benchmark scores on request
+      name-checks.ts, optional-read.ts  # Name lookups, reads that may fail
       *.ts                              # Shared inputs, cursors, limits, notices, rendering
 skills/huggingface-hub-guide/           # Skill published to installing agents
 ```

@@ -18,11 +18,11 @@ import { EMPTY_PAGE_NOTICE, joinNotices } from '../notices.js';
 import { code, codeSpan, fieldLine, joinBlocks, joinLines, nextPageLine } from '../render.js';
 import {
   cursorInput,
+  filterByWords,
   foldEnum,
   foldRepoType,
   nameContainsInput,
   nextCursorOutput,
-  wordMatcher,
 } from '../schema-helpers.js';
 
 const TOOL = 'hfhub_lookup_vocabulary';
@@ -55,7 +55,7 @@ export const lookupVocabulary = tool(TOOL, {
         'Which list to read. subtask, modality, format, and size_category exist for datasets only.',
       ),
     name_contains: nameContainsInput.describe(
-      'Words to find in a value, its label, or its tag, such as Japanese or license:mit. Every word must appear; case and accents are ignored. Omit for the whole list.',
+      'Words to find in a value, its label, or its tag, such as Japanese or license:mit. Every word must appear; case, accents, and the style of dashes and quotes are ignored. Omit for the whole list.',
     ),
     limit: countLimit(undefined, 25).describe('Entries to return per page.'),
     cursor: cursorInput,
@@ -108,7 +108,7 @@ export const lookupVocabulary = tool(TOOL, {
       retryable: true,
       thrownBy: 'service',
       recovery:
-        'Call hfhub_lookup_vocabulary again in a minute, or search with your best value: hfhub_search_models and hfhub_search_datasets send unlisted values as written.',
+        'Call hfhub_lookup_vocabulary again in a minute, or search with your best value: hfhub_search_models and hfhub_search_datasets also send a value they cannot check.',
     },
     {
       reason: 'invalid_cursor',
@@ -140,11 +140,14 @@ export const lookupVocabulary = tool(TOOL, {
     if (!start.ok) throw ctx.fail('invalid_cursor', start.message);
 
     const vocabulary = await getHubService().getVocabulary(repo_type, kind, ctx);
-    let entries = vocabulary.entries;
-    if (name_contains !== undefined) {
-      const matches = wordMatcher(name_contains);
-      entries = entries.filter(({ label, tag, value }) => matches(value, label, tag));
-    }
+    const entries =
+      name_contains === undefined
+        ? vocabulary.entries
+        : filterByWords(vocabulary.entries, name_contains, ({ label, tag, value }) => [
+            value,
+            label,
+            tag,
+          ]);
     const page = pageRows(entries, start.value ?? 0, input.limit);
 
     ctx.enrich.total(entries.length);

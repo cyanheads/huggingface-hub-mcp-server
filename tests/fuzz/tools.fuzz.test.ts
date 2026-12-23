@@ -248,19 +248,21 @@ const file = (body: ConstructorParameters<typeof Response>[0]) =>
 describe('what repository authors write', () => {
   const HUB = 'https://huggingface.co/api';
   it.each<[ToolName, string]>([
-    ['hfhub_search_models', `${HUB}/models?limit=1&cursor=`],
+    ['hfhub_search_models', `${HUB}/models`],
     ['hfhub_search_datasets', `${HUB}/datasets`],
     ['hfhub_search_spaces', `${HUB}/spaces`],
     ['hfhub_get_repo', `${HUB}/models/a/b`],
     ['hfhub_get_repo', `${HUB}/datasets/a/b`],
     ['hfhub_get_repo', `${HUB}/spaces/a/b`],
     ['hfhub_get_repo', `${HUB}/models/a/b/scan`],
+    ['hfhub_get_repo', `${HUB}/models/a/b?expand[]=evalResults`],
+    ['hfhub_get_repo', `${HUB}/datasets/a/b/leaderboard`],
     ['hfhub_list_files', `${HUB}/models/a/b/tree/main`],
     ['hfhub_list_refs', `${HUB}/models/a/b/refs`],
     ['hfhub_lookup_vocabulary', `${HUB}/datasets-tags-by-type`],
   ])('reads the same on both surfaces of %s, for answers like %s', async (name, address) => {
     const { pathname } = new URL(address);
-    const recorded: unknown = await answerFor(new URL(HUB.concat(pathname.slice(4))))?.json();
+    const recorded: unknown = await answerFor(new URL(address))?.json();
     const [, repoType = ''] = /\/api\/(model|dataset|space)s\//.exec(pathname) ?? [];
     const args = { ...EXAMPLE_CALLS[name], ...(repoType && { repo_type: repoType }) };
     const ofThisKind = new RegExp(
@@ -336,9 +338,9 @@ describe('answers in a form the Hub does not use', () => {
     'fail %s without a retry, or are read as far as they fit',
     async (name, tool) => {
       await check(fc.jsonValue({ maxDepth: 3 }), 60, async (body) => {
-        let asked = 0;
-        overrideHub(() => {
-          asked += 1;
+        const asked: string[] = [];
+        overrideHub(({ href }) => {
+          asked.push(href);
           return Response.json(body, { headers: { 'x-repo-commit': 'c'.repeat(40) } });
         });
         const outcome = await run(tool, EXAMPLE_CALLS[name]);
@@ -347,7 +349,8 @@ describe('answers in a form the Hub does not use', () => {
           expect(failure.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
           expect(failure.data?.retryable).toBe(false);
         }
-        expect(asked).toBeLessThanOrEqual(2);
+        // A call can read several addresses, but asks for none of them twice.
+        expect(asked).toEqual([...new Set(asked)]);
       });
     },
   );

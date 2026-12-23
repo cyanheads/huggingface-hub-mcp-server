@@ -16,6 +16,7 @@ import {
 } from '@/services/huggingface-hub/types.js';
 import { applyCountLimit, countLimit, HUB_PAGE_CAP } from '../count-limit.js';
 import { hubCursor } from '../cursor.js';
+import { checkNames } from '../name-checks.js';
 import { listFilters, searchEnrichment, searchNotice, searchTrailer } from '../notices.js';
 import {
   activityFields,
@@ -49,7 +50,7 @@ const TOOL = 'hfhub_search_datasets';
 export const searchDatasets = tool(TOOL, {
   title: 'Search Hub datasets',
   description:
-    "Search public datasets on the Hugging Face Hub by task, language, license, row-count bucket, modality, file format, author, paper, or gating, and rank them by downloads, likes, trend, date, or size in bytes. Filters combine with AND. The query matches words in repository IDs, not descriptions. Each row gives the dataset's description excerpt, tasks, declared licenses, row-count bucket, size in bytes, formats, languages, gating, and downloads. The Hub reports no match total; next_cursor means more follow. Get exact filter values from hfhub_lookup_vocabulary with repo_type dataset, and open one dataset with hfhub_get_repo.",
+    "Search public datasets on the Hugging Face Hub by task, language, license, row-count bucket, modality, file format, author, paper, or gating, and rank them by downloads, likes, trend, date, or size in bytes. Filters combine with AND. The query matches words in repository IDs, not descriptions. Each row gives the dataset's description excerpt, tasks, declared licenses, row-count bucket, size in bytes, formats, languages, gating, and downloads. The Hub reports no match total; next_cursor means more follow. Get exact filter values from hfhub_lookup_vocabulary with repo_type dataset, and open one dataset with hfhub_get_repo. To find benchmarks that have a leaderboard, pass benchmark:official in tags; hfhub_get_repo reads the leaderboard.",
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     query: queryInput,
@@ -194,11 +195,13 @@ export const searchDatasets = tool(TOOL, {
       { ...search, limit: limit.applied, hubCursor: start.value },
       ctx,
     );
+    const names = await checkNames({ author: search.author }, { cursor: input.cursor, page }, ctx);
     const notice = searchNotice({
       noun: 'datasets',
       input,
       appliedFilters,
       limitNotice: limit.notice,
+      names,
       page,
       resolved: [task, language, license, modality, format].filter(
         (filter) => filter !== undefined,

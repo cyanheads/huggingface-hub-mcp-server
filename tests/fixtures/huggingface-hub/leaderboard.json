@@ -1,0 +1,67 @@
+[
+  {
+    "rank": 1,
+    "filename": ".eval_results/gpqa_diamond.yaml",
+    "value": 94.44,
+    "verified": false,
+    "source": {
+      "url": "https://huggingface.co/example-org/example-model",
+      "name": "Model Card",
+      "isExternal": false
+    },
+    "pullRequest": 12,
+    "modelId": "example-org/example-model",
+    "author": {
+      "_id": "000000000000000000000072",
+      "avatarUrl": "https://cdn-avatars.huggingface.co/v1/production/uploads/example.png",
+      "fullname": "Example Org",
+      "name": "example-org",
+      "type": "org",
+      "isHf": false,
+      "isHfAdmin": false,
+      "isMod": false,
+      "followerCount": 2,
+      "isUserFollowing": false
+    },
+    "notes": "All 198 items; majority vote over up to 16 samples (temperature=1.0)",
+    "lower_is_better": false,
+    "num_parameters": 179999981459
+  },
+  {
+    "rank": 2,
+    "filename": ".eval_results/gpqa_diamond_single.yaml",
+    "value": 91.4,
+    "verified": false,
+    "source": { "url": "https://example.com/runs/8", "isExternal": true },
+    "modelId": "example-org/example-model",
+    "author": {
+      "_id": "000000000000000000000072",
+      "avatarUrl": "https://cdn-avatars.huggingface.co/v1/production/uploads/example.png",
+      "fullname": "Example Org",
+      "name": "example-org",
+      "type": "org",
+      "isHf": false,
+      "isHfAdmin": false,
+      "isMod": false
+    },
+    "lower_is_better": false,
+    "num_parameters": 179999981459
+  },
+  {
+    "rank": 3,
+    "filename": ".eval_results/gpqa.yaml",
+    "value": 80.1,
+    "modelId": "example-user/derived-model",
+    "author": {
+      "_id": "000000000000000000000073",
+      "avatarUrl": "https://cdn-avatars.huggingface.co/v1/production/uploads/example.png",
+      "fullname": "Example User",
+      "name": "example-user",
+      "type": "user",
+      "isPro": false,
+      "isHf": false,
+      "isHfAdmin": false,
+      "isMod": false
+    }
+  }
+]

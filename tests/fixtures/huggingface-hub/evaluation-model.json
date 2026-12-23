@@ -1,0 +1,51 @@
+{
+  "_id": "000000000000000000000071",
+  "id": "example-org/example-model",
+  "evalResults": [
+    {
+      "filename": ".eval_results/movebench-public-80.yaml",
+      "verified": false,
+      "data": {
+        "dataset": {
+          "id": "example-org/movebench",
+          "task_id": "overall",
+          "revision": "385bfb09831f745e6b8cd358456fb4b15c7c2085"
+        },
+        "value": 0.832249,
+        "notes": "Public 80-question subset. Scale: 0–1.",
+        "date": "2026-12-07T06:16:13.000Z"
+      },
+      "pullRequest": 238
+    },
+    {
+      "filename": ".eval_results/gpqa.yaml",
+      "verified": false,
+      "data": {
+        "dataset": { "id": "Idavidrein/gpqa", "task_id": "diamond" },
+        "value": 80.1,
+        "date": "2026-10-20",
+        "source": {
+          "url": "https://huggingface.co/example-org/example-model",
+          "name": "Model Card",
+          "user": "example-user"
+        }
+      }
+    },
+    {
+      "filename": ".eval_results/mmlu-pro.yaml",
+      "error": "✖ Invalid input: expected string, received undefined\n  → at [0].dataset.task_id",
+      "pullRequest": 332
+    },
+    {
+      "filename": ".eval_results/swe-bench.yaml",
+      "verified": false,
+      "data": {
+        "dataset": { "id": "SWE-bench/SWE-bench_Verified", "task_id": "swe_bench_%_resolved" },
+        "value": 62,
+        "date": "2026-11-03",
+        "source": { "url": "https://example.com/runs/7", "org": "example-org" }
+      },
+      "pullRequest": 240
+    }
+  ]
+}

@@ -11,6 +11,7 @@ import {
   authorInput,
   blankToUndefined,
   cursorInput,
+  filterByWords,
   foldEnum,
   folderPathInput,
   foldRepoType,
@@ -29,7 +30,6 @@ import {
   tagsInput,
   toList,
   wholeNumber,
-  wordMatcher,
 } from '@/mcp-server/tools/schema-helpers.js';
 
 const BLANKS = [
@@ -233,6 +233,59 @@ describe('optional text inputs', () => {
     expect(text.parse('  abcde  ')).toBe('abcde');
     expect(text.safeParse('abcdef').success).toBe(false);
   });
+
+  it.each([
+    ['whisper\u2011large', 'whisper-large'],
+    ['whisper\n\u2013 large', 'whisper - large'],
+    ['\u201cwhisper\u201d', 'whisper'],
+    ['"whisper" large', 'whisper large'],
+    ['openai\u2019s \u201cwhisper\u2011large\u201d', 'openais whisper-large'],
+    ['whisp\u00e9r', 'whisp\u00e9r'],
+    // Without its quotes this would be a search for everything, and as a hyphen one the Hub times out on.
+    ['\u201c\u201d', '\u201c\u201d'],
+    ['\u2013', '\u2013'],
+  ])('query reads %j as %j', (text, plain) => {
+    expect(queryInput.parse(text)).toBe(plain);
+  });
+
+  it.each([
+    ['sentence\u2011transformers', 'sentence-transformers'],
+    ['\u201copenai\u201d', 'openai'],
+    ['"sentence\u2013transformers"', 'sentence-transformers'],
+    ['open"ai', 'open"ai'],
+    ['\u201c\u201d', '\u201c\u201d'],
+    ['\u2013', '\u2013'],
+  ])('author reads %j as %j', (text, plain) => {
+    expect(authorInput.parse(text)).toBe(plain);
+  });
+
+  it.each([
+    ['apache\u20112.0', 'apache-2.0'],
+    ['\u201cJapanese\u201d', 'Japanese'],
+    ['K\u2019iche\u2019', "K'iche'"],
+    ['Gwich\u02bcin', "Gwich'in"],
+    ['"Norwegian" Nynorsk', "'Norwegian' Nynorsk"],
+    ['\u2013', '\u2013'],
+  ])('name_contains reads %j as %j', (text, plain) => {
+    expect(nameContainsInput.parse(text)).toBe(plain);
+  });
+
+  it('counts the length limit without the quotes', () => {
+    const longest = 'x'.repeat(200);
+    expect(queryInput.parse(`"${longest}"`)).toBe(longest);
+    expect(queryInput.safeParse(`"${longest}x"`).success).toBe(false);
+  });
+
+  it.each([
+    ['a filter value', licenseInput, '\u201capache\u20112.0\u201d'],
+    ['a language', languageInput, 'K\u2019iche\u2019'],
+    ['an arXiv ID', arxivIdInput, '\u201c2401.12345\u201d'],
+    ['a tag', tagsInput, ['\u201ca\u2013b\u201d']],
+    ['a revision', revisionInput, 'release\u20131'],
+    ['a path', folderPathInput, '\u201cdata\u201d/v\u20132'],
+  ])('leaves %s as written', (_case, input, text) => {
+    expect(input.parse(text)).toEqual(text);
+  });
 });
 
 describe('wholeNumber', () => {
@@ -399,7 +452,11 @@ describe('gated', () => {
   });
 });
 
-describe('wordMatcher', () => {
+describe('filterByWords', () => {
+  /** The rows that match, each row being its own texts. */
+  const matching = (filter: string, ...rows: string[][]) =>
+    filterByWords(rows, filter, (texts) => texts);
+
   it.each([
     ['a word of the value', 'nb', ['nb', 'Norwegian']],
     ['a word of the label', 'norwegian', ['nb', 'Norwegian']],
@@ -419,8 +476,16 @@ describe('wordMatcher', () => {
       [`Bokm${String.fromCharCode(0xe5)}l`],
     ],
     ['runs of spaces', '  nb   norwegian ', ['nb', 'Norwegian']],
+    ['a dash of another shape', 'apache\u20112.0', ['apache-2.0']],
+    ['a dash of another shape in the text', 'release-1', ['release\u20131']],
+    ['an apostrophe of another shape', 'k\u2019iche', ['quc', "K'iche'"]],
+    ['an apostrophe of another shape in the text', "gwich'in", ['gwi', 'Gwich\u02bcin']],
+    ['a quoted word', '"norwegian" nb', ['nb', 'Norwegian']],
+    ['quoted words', '\u201cNorwegian Nynorsk\u201d nn', ['nn', 'Norwegian Nynorsk']],
+    ['a word that lacks the apostrophe of the text', 'kiche', ['quc', "K'iche'"]],
+    ['a quote of the text', '\u201dfinal\u201d', ['v2-"final"']],
   ])('matches %s', (_case, filter, texts) => {
-    expect(wordMatcher(filter)(...texts)).toBe(true);
+    expect(matching(filter, texts, ['none of it'])).toEqual([texts]);
   });
 
   it.each([
@@ -428,7 +493,20 @@ describe('wordMatcher', () => {
     ['a word spans two texts', 'nbnor', ['nb', 'nor']],
     ['nothing is close', 'zulu', ['nb', 'Norwegian']],
     ['the filter would match as a pattern', 'n.', ['nb', 'Norwegian']],
+    ['the filter is quotes alone', '\u201c\u201d', ['nb', 'Norwegian']],
+    ['one word is quotes alone', 'nb "', ['nn', 'Norwegian']],
   ])('does not match when %s', (_case, filter, texts) => {
-    expect(wordMatcher(filter)(...texts)).toBe(false);
+    expect(matching(filter, texts)).toEqual([]);
+  });
+
+  it('leaves quotes out only when nothing matches with them', () => {
+    const rows = [['Mbe\u2019'], ['Mbere'], ["K'iche'"]];
+    expect(matching("mbe'", ...rows)).toEqual([['Mbe\u2019']]);
+    expect(matching("'", ...rows)).toEqual([['Mbe\u2019'], ["K'iche'"]]);
+    expect(matching("'mbe'", ...rows)).toEqual([['Mbe\u2019'], ['Mbere']]);
+  });
+
+  it('keeps the order of the rows', () => {
+    expect(matching('b', ['b2'], ['a'], ['b1'])).toEqual([['b2'], ['b1']]);
   });
 });

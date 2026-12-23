@@ -17,6 +17,10 @@ import type {
   SpaceSearch,
 } from '@/services/huggingface-hub/types.js';
 import errors from '../../fixtures/huggingface-hub/errors.json' with { type: 'json' };
+import evaluationModel from '../../fixtures/huggingface-hub/evaluation-model.json' with {
+  type: 'json',
+};
+import leaderboard from '../../fixtures/huggingface-hub/leaderboard.json' with { type: 'json' };
 import { readCard } from '../../fixtures/huggingface-hub/read-card.js';
 import recordDataset from '../../fixtures/huggingface-hub/record-dataset.json' with {
   type: 'json',
@@ -166,6 +170,7 @@ describe('searches', () => {
         'downloads',
         'downloadsAllTime',
         'gated',
+        'inferenceProviderMapping',
         'lastModified',
         'library_name',
         'likes',
@@ -203,6 +208,11 @@ describe('searches', () => {
       ['gated', { gated: true }, ['gated=true']],
       ['not gated', { gated: false }, ['gated=false']],
       [
+        'inference providers, in one parameter',
+        { inferenceProvider: 'cerebras,fal-ai' },
+        ['inference_provider=cerebras,fal-ai'],
+      ],
+      [
         'tags, one filter each and as written',
         { tags: ['gguf', 'region:us', 'Mixed Case'] },
         ['filter=Mixed Case', 'filter=gguf', 'filter=region:us'],
@@ -220,6 +230,7 @@ describe('searches', () => {
         baseModelRelation: 'adapter',
         gated: false,
         hubCursor: 'abc=',
+        inferenceProvider: 'all',
         language: 'en',
         library: 'peft',
         license: 'apache-2.0',
@@ -243,6 +254,7 @@ describe('searches', () => {
         'filter=moe',
         'filter=peft',
         'gated=false',
+        'inference_provider=all',
         'limit=7',
         'num_parameters=min:1,max:2',
         'pipeline_tag=text-generation',
@@ -545,6 +557,7 @@ describe('getRepo', () => {
         'baseModels',
         'childrenModelCount',
         'gguf',
+        'inferenceProviderMapping',
         'library_name',
         'pipeline_tag',
         'safetensors',
@@ -663,6 +676,138 @@ describe('getRepo', () => {
   );
 });
 
+describe('checkRepoId', () => {
+  const path = '/api/models/example-org/example-model';
+
+  it('is exact for the current ID, and shares the record with getRepo', async () => {
+    hub.on(path, Response.json({ ...recordModel, id: MODEL.id }));
+    expect(await service.checkRepoId(MODEL, ctx)).toEqual({ status: 'exact', sent: MODEL.id });
+    await service.getRepo(MODEL, ctx);
+    expect(hub.requests).toHaveLength(1);
+  });
+
+  it.each<[string, RepoRef, string, string]>([
+    ['former model ID', { type: 'model', id: 'gpt2' }, 'models', 'openai-community/gpt2'],
+    ['re-cased dataset ID', { type: 'dataset', id: 'A/Data' }, 'datasets', 'a/data'],
+    ['former Space ID', { type: 'space', id: 'a/demo' }, 'spaces', 'b/demo'],
+  ])('gives the current ID of a %s', async (_case, repo, collection, current) => {
+    hub.on(`/api/${collection}/${repo.id}`, redirectTo(`/api/${collection}/${current}`));
+    hub.on(`/api/${collection}/${current}`, Response.json({ id: current }));
+    expect(await service.checkRepoId(repo, ctx)).toEqual({
+      status: 'other',
+      sent: repo.id,
+      current,
+    });
+  });
+
+  it.each([
+    ['missing', () => recorded('repoNotFound')],
+    [
+      'disabled',
+      () =>
+        new Response('', {
+          status: 403,
+          headers: { 'x-error-message': 'Access to this resource is disabled.' },
+        }),
+    ],
+  ])('is %s when the Hub says so, and asks again after a minute', async (status, reply) => {
+    hub.on(path, reply(), reply());
+    expect(await service.checkRepoId(MODEL, ctx)).toEqual({ status, sent: MODEL.id });
+    vi.advanceTimersByTime(MINUTE_MS - 1);
+    await service.checkRepoId(MODEL, ctx);
+    expect(hub.requests).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    await service.checkRepoId(MODEL, ctx);
+    expect(hub.requests).toHaveLength(2);
+  });
+
+  it('throws a failure that says nothing about the ID', async () => {
+    hub.on(path, new Response('', { status: 403 }));
+    expect(await rejectionOf(service.checkRepoId(MODEL, ctx))).toMatchObject({
+      code: JsonRpcErrorCode.Forbidden,
+    });
+  });
+});
+
+describe('checkAccount', () => {
+  const ORGANIZATION = '/api/organizations/example/overview';
+  const USER = '/api/users/example/overview';
+  const EXACT = { status: 'exact', sent: 'example' };
+  const paths = () => hub.requests.map((request) => request.path);
+
+  it('asks for an organization, and keeps its name for 5 minutes', async () => {
+    const reply = () => Response.json({ name: 'example', fullname: 'Example, Inc.' });
+    hub.on(ORGANIZATION, reply(), reply());
+    expect(await service.checkAccount('example', ctx)).toEqual(EXACT);
+    vi.advanceTimersByTime(5 * MINUTE_MS - 1);
+    expect(await service.checkAccount('example', ctx)).toEqual(EXACT);
+    expect(urls()).toEqual([`https://huggingface.co${ORGANIZATION}`]);
+    // The check made last is good for a minute more.
+    vi.advanceTimersByTime(MINUTE_MS);
+    await service.checkAccount('example', ctx);
+    expect(hub.requests).toHaveLength(2);
+  });
+
+  it('gives the name an organization has when the case differs', async () => {
+    hub.on(ORGANIZATION, Response.json({ name: 'Example' }));
+    expect(await service.checkAccount('example', ctx)).toEqual({
+      status: 'other',
+      sent: 'example',
+      current: 'Example',
+    });
+  });
+
+  it('asks for a user when there is no such organization, and then keeps that', async () => {
+    hub.on(ORGANIZATION, recorded('organizationNotFound'));
+    hub.on(USER, Response.json({ user: 'example', type: 'user' }));
+    expect(await service.checkAccount('example', ctx)).toEqual(EXACT);
+    expect(await service.checkAccount('example', ctx)).toEqual(EXACT);
+    expect(paths()).toEqual([ORGANIZATION, USER]);
+  });
+
+  it('gives the name a user has when the case differs, with three requests', async () => {
+    hub.on(ORGANIZATION, recorded('organizationNotFound'));
+    hub.on(USER, redirectTo('/api/users/Example/overview'));
+    hub.on('/api/users/Example/overview', Response.json({ user: 'Example' }));
+    expect(await service.checkAccount('example', ctx)).toMatchObject({
+      status: 'other',
+      current: 'Example',
+    });
+    expect(hub.requests).toHaveLength(3);
+  });
+
+  it('is missing only when neither exists, and asks again after a minute', async () => {
+    const replies = () => [recorded('organizationNotFound'), recorded('userNotFound')] as const;
+    for (const [organization, user] of [replies(), replies()]) {
+      hub.on(ORGANIZATION, organization);
+      hub.on(USER, user);
+      expect(await service.checkAccount('example', ctx)).toEqual({
+        status: 'missing',
+        sent: 'example',
+      });
+      vi.advanceTimersByTime(MINUTE_MS);
+    }
+    expect(paths()).toEqual([ORGANIZATION, USER, ORGANIZATION, USER]);
+  });
+
+  it('throws when the organization cannot be read, without asking for a user', async () => {
+    hub.on(ORGANIZATION, new Response('', { status: 403 }));
+    expect(await rejectionOf(service.checkAccount('example', ctx))).toMatchObject({
+      code: JsonRpcErrorCode.Forbidden,
+    });
+    expect(paths()).toEqual([ORGANIZATION]);
+  });
+
+  it.each<[string, () => Response, JsonRpcErrorCode]>([
+    ['is refused', () => new Response('', { status: 401 }), JsonRpcErrorCode.Unauthorized],
+    ['has no name', () => Response.json({ name: 'Example' }), JsonRpcErrorCode.ServiceUnavailable],
+  ])('throws when there is no organization and the user %s', async (_case, reply, code) => {
+    hub.on(ORGANIZATION, recorded('organizationNotFound'));
+    hub.on(USER, reply());
+    expect(await rejectionOf(service.checkAccount('example', ctx))).toMatchObject({ code });
+  });
+});
+
 describe('getSecurityScan', () => {
   const path = '/api/models/example-org/example-model/scan';
 
@@ -691,6 +836,103 @@ describe('getSecurityScan', () => {
   it('fails on a changed answer instead of reading it as a clean scan', async () => {
     hub.on(path, Response.json({}));
     expect(await rejectionOf(service.getSecurityScan(MODEL, ctx))).toMatchObject({
+      code: JsonRpcErrorCode.ServiceUnavailable,
+    });
+  });
+});
+
+describe('getModelEvaluation', () => {
+  const path = '/api/models/example-org/example-model';
+
+  it('asks for the results alone and keeps them for 5 minutes', async () => {
+    hub.on(path, Response.json(evaluationModel), Response.json({ id: MODEL.id }));
+    const first = await service.getModelEvaluation(MODEL.id, ctx);
+    expect(first).toMatchObject({ results: { length: 3 }, unreadableFiles: 1 });
+    expect(fieldsOf()).toEqual(['evalResults']);
+    expect(paramsOf()).toEqual([]);
+
+    vi.advanceTimersByTime(5 * MINUTE_MS - 1);
+    expect(await service.getModelEvaluation(MODEL.id, ctx)).toEqual(first);
+    vi.advanceTimersByTime(1);
+    expect(await service.getModelEvaluation(MODEL.id, ctx)).toEqual({
+      results: [],
+      unreadableFiles: 0,
+    });
+  });
+
+  it('is kept apart from the record at the same address', async () => {
+    hub.on(path, Response.json(recordModel), Response.json(evaluationModel));
+    await service.getRepo(MODEL, ctx);
+    const { results } = await service.getModelEvaluation(MODEL.id, ctx);
+    expect(results).toHaveLength(3);
+  });
+
+  it('follows a former ID', async () => {
+    hub.on('/api/models/gpt2', redirectTo(`${path}?expand[]=evalResults`));
+    hub.on(path, Response.json(evaluationModel));
+    const { results } = await service.getModelEvaluation('gpt2', ctx);
+    expect(results).toHaveLength(3);
+  });
+
+  it('fails on a changed answer instead of reading it as a model without results', async () => {
+    hub.on(path, Response.json({}));
+    expect(await rejectionOf(service.getModelEvaluation(MODEL.id, ctx))).toMatchObject({
+      code: JsonRpcErrorCode.ServiceUnavailable,
+    });
+  });
+});
+
+describe('getLeaderboard', () => {
+  const path = '/api/datasets/example-org/example-data/leaderboard';
+
+  it('asks for every model, and names a task only when it is given one', async () => {
+    hub.on(path, Response.json(leaderboard), Response.json([]));
+    const { rows } = await service.getLeaderboard(DATASET.id, undefined, ctx);
+    expect(rows.map(({ rank }) => rank)).toEqual([1, 2, 3]);
+    expect(await service.getLeaderboard(DATASET.id, 'main', ctx)).toEqual({ rows: [] });
+    expect(paramsOf(0)).toEqual(['base_model=false']);
+    expect(paramsOf(1)).toEqual(['base_model=false', 'task_id=main']);
+  });
+
+  it.each([
+    ['swe_bench_%_resolved', 'swe_bench_%25_resolved'],
+    ['v2_3/overall', 'v2_3%2Foverall'],
+    ['a&base_model=true', 'a%26base_model%3Dtrue'],
+    ['a+b #1', 'a%2Bb+%231'],
+    ['é 😀', '%C3%A9+%F0%9F%98%80'],
+  ])('sends the task %s as one encoded value', async (task, encoded) => {
+    hub.on(path, Response.json([]));
+    await service.getLeaderboard(DATASET.id, task, ctx);
+    expect(urls()).toEqual([`https://huggingface.co${path}?base_model=false&task_id=${encoded}`]);
+    expect(hub.requests[0]?.query).toContainEqual(['task_id', task]);
+  });
+
+  it('keeps each task for 5 minutes', async () => {
+    hub.on(path, Response.json([]), Response.json([]), Response.json(leaderboard));
+    const read = (task?: string) => service.getLeaderboard(DATASET.id, task, ctx);
+    await read();
+    await read('main');
+    vi.advanceTimersByTime(5 * MINUTE_MS - 1);
+    await read();
+    await read('main');
+    expect(hub.requests).toHaveLength(2);
+    vi.advanceTimersByTime(1);
+    expect((await read()).rows).toHaveLength(3);
+  });
+
+  it('follows a former ID', async () => {
+    hub.on(
+      '/api/datasets/former-org/example-data/leaderboard',
+      redirectTo(`${path}?base_model=false`),
+    );
+    hub.on(path, Response.json(leaderboard));
+    const { rows } = await service.getLeaderboard('former-org/example-data', undefined, ctx);
+    expect(rows).toHaveLength(3);
+  });
+
+  it('fails on a changed answer instead of reading it as an empty leaderboard', async () => {
+    hub.on(path, Response.json({ rows: [] }));
+    expect(await rejectionOf(service.getLeaderboard(DATASET.id, undefined, ctx))).toMatchObject({
       code: JsonRpcErrorCode.ServiceUnavailable,
     });
   });
@@ -930,6 +1172,7 @@ describe('listTree', () => {
     expect(listing).not.toHaveProperty('hubCursor');
     expect(listing.entries).toHaveLength(6);
     expect(listing.entries.at(-1)).toEqual({
+      git_oid: 'a4e26e69370f72c43e5b5f53879919c86bcd6822',
       path: 'unet/diffusion_model.safetensors',
       sha256: '31e35c80fc4829d14f90153f4c74cd59c90b779f6afe05a74cd6120b893f7e5b',
       size_bytes: 6_938_078_334,
@@ -1163,10 +1406,28 @@ const contentReads: [
   (target: HubService, on: Context) => unknown,
 ][] = [
   [
+    'checkAccount',
+    '/api/organizations/example-org/overview',
+    () => Response.json({ name: 'example-org' }),
+    (target, on) => target.checkAccount('example-org', on),
+  ],
+  [
     'getSecurityScan',
     '/api/models/example-org/example-model/scan',
     () => Response.json(scanFlagged),
     (target, on) => target.getSecurityScan(MODEL, on),
+  ],
+  [
+    'getModelEvaluation',
+    '/api/models/example-org/example-model',
+    () => Response.json(evaluationModel),
+    (target, on) => target.getModelEvaluation(MODEL.id, on),
+  ],
+  [
+    'getLeaderboard',
+    '/api/datasets/example-org/example-data/leaderboard',
+    () => Response.json(leaderboard),
+    (target, on) => target.getLeaderboard(DATASET.id, undefined, on),
   ],
   [
     'readTextFile',
@@ -1244,6 +1505,12 @@ const recordReads: typeof contentReads = [
     '/api/models/example-org/example-model',
     () => Response.json(recordModel),
     (target, on) => target.getRepo(MODEL, on),
+  ],
+  [
+    'checkRepoId',
+    '/api/models/example-org/example-model',
+    () => Response.json(recordModel),
+    (target, on) => target.checkRepoId(MODEL, on),
   ],
 ];
 

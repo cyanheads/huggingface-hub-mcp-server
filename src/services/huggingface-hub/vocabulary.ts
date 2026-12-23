@@ -14,6 +14,7 @@ import { requestContextService } from '@cyanheads/mcp-ts-core/utils';
 import { joinLoad } from './cache.js';
 import { type HubHttp, readJson } from './http.js';
 import { dropUndefined } from './normalize.js';
+import { plainQuotes, plainValue, withoutAccents } from './plain-text.js';
 import { type HubTag, TagSchema } from './schemas.js';
 import type {
   ResolvedFilter,
@@ -59,6 +60,7 @@ const isTagInput = (repoType: VocabularyRepoType, kind: VocabularyKind): boolean
 
 /** One published list, and what its values are matched by. */
 interface LoadedList {
+  byBareLabel: ReadonlyMap<string, readonly VocabularyEntry[]>;
   byFoldedLabel: ReadonlyMap<string, readonly VocabularyEntry[]>;
   byFoldedValue: ReadonlyMap<string, readonly VocabularyEntry[]>;
   byLabel: ReadonlyMap<string, readonly VocabularyEntry[]>;
@@ -80,11 +82,14 @@ interface ListState {
 }
 
 /** Letter case and the choice of space, underscore, or hyphen carry no meaning in a value. */
-const fold = (text: string): string =>
+export const fold = (text: string): string =>
   text
     .trim()
     .toLowerCase()
     .replace(/[\s_-]+/g, '-');
+
+/** `text` folded without its accents and with one kind of apostrophe. Not for a first match, since an accent alone tells some languages apart: Barí is not Bari. */
+const foldBare = (text: string): string => fold(plainQuotes(withoutAccents(text)));
 
 const withoutPrefix = (text: string, prefix: string): string =>
   text.toLowerCase().startsWith(prefix) ? text.slice(prefix.length) : text;
@@ -104,15 +109,35 @@ function toList(tags: readonly HubTag[], prefix: string): LoadedList {
     byLabel: Map.groupBy(entries, ({ label }) => label),
     byFoldedValue: Map.groupBy(entries, ({ value }) => fold(value)),
     byFoldedLabel: Map.groupBy(entries, ({ label }) => fold(label)),
+    byBareLabel: Map.groupBy(entries, ({ label }) => foldBare(label)),
   };
 }
 
-type Match = Pick<ResolvedFilter, 'otherCodes' | 'value'>;
+type Match = Pick<ResolvedFilter, 'givenCode' | 'otherCodes' | 'value'>;
 
 /** The first entry in Hub order. */
 function firstOf(entries: readonly VocabularyEntry[] | undefined): Match | undefined {
   const entry = entries?.[0];
   return entry && { value: entry.value, otherCodes: [] };
+}
+
+/** The entry found by its value. A language code comes with the other codes of its label, since authors tag one language under any of them. */
+function valued(
+  list: LoadedList,
+  kind: VocabularyKind,
+  entries: readonly VocabularyEntry[] | undefined,
+): Match | undefined {
+  const entry = entries?.[0];
+  if (kind !== 'language' || !entry) return firstOf(entries);
+  const { label, value } = entry;
+  return {
+    value,
+    // The list also has a few whole words, such as `code` and `multilingual`, which are their own names.
+    givenCode: label === value && value.length <= 3 ? 'nameless' : 'named',
+    otherCodes: (list.byLabel.get(label) ?? [])
+      .map((same) => same.value)
+      .filter((code) => code !== value),
+  };
 }
 
 /** The entry that carries a label. Several language codes can share one, and the two-letter code is the one in wide use. */
@@ -128,12 +153,28 @@ function labelled(
     : { value, otherCodes: codes.filter((code) => code !== value) };
 }
 
+/** `text` folded without the word "license", which adds nothing in a list of licenses: the Hub's label for `mit` is `mit`, while a license file says MIT License. */
+const foldLicense = (text: string): string =>
+  fold(text)
+    .split('-')
+    .filter((word) => word !== 'license')
+    .join('-');
+
 /** An exact label goes before a folded value: `Lao` is the label of `lo`, and folds to the rarer code `lao`. */
 const findMatch = (list: LoadedList, kind: VocabularyKind, value: string): Match | undefined =>
-  firstOf(list.byValue.get(value)) ??
+  valued(list, kind, list.byValue.get(value)) ??
   labelled(list.byLabel.get(value), kind) ??
-  firstOf(list.byFoldedValue.get(fold(value))) ??
-  labelled(list.byFoldedLabel.get(fold(value)), kind);
+  valued(list, kind, list.byFoldedValue.get(fold(value))) ??
+  labelled(list.byFoldedLabel.get(fold(value)), kind) ??
+  (kind === 'license' ? firstOf(list.byFoldedValue.get(foldLicense(value))) : undefined);
+
+/** The language whose name is `value` but for accents and apostrophes. None when that is true of two names, which can be two languages. */
+function findBareLanguage(list: LoadedList, value: string): Match | undefined {
+  const entries = list.byBareLabel.get(foldBare(value)) ?? [];
+  return new Set(entries.map(({ label }) => label)).size === 1
+    ? labelled(entries, 'language')
+    : undefined;
+}
 
 /** Whether `text` holds each word after the one before it. */
 function holdsInOrder(text: string, words: readonly string[]): boolean {
@@ -145,16 +186,29 @@ function holdsInOrder(text: string, words: readonly string[]): boolean {
   });
 }
 
+/** `text` as suggestions compare it: accents and quotes play no part, since a suggestion only has to be close. */
+const foldLoosely = (text: string): string => foldBare(text).replaceAll("'", '');
+
 /** Listed values that hold the words of `value` in the same order, in themselves or in their label: `speech to text` is not `text-to-speech`. */
-function suggest(list: LoadedList, value: string): string[] {
-  const words = fold(value).split('-').filter(Boolean);
+function withWordsOf(list: LoadedList, value: string): string[] {
+  const words = foldLoosely(value).split('-').filter(Boolean);
   if (words.length === 0) return [];
   return list.entries
     .filter(({ label, value: listed }) =>
-      [listed, label].some((text) => holdsInOrder(fold(text), words)),
+      [listed, label].some((text) => holdsInOrder(foldLoosely(text), words)),
     )
     .slice(0, MAX_SUGGESTIONS)
     .map((entry) => entry.value);
+}
+
+/** Values to offer for one that is not listed, the closest first. A regional or script form of a language, such as `zh-CN`, comes with the code it starts with: the Hub lists no such form. */
+function suggest(list: LoadedList, kind: VocabularyKind, value: string): string[] {
+  const start = kind === 'language' ? /^([^-_]+)[-_]/.exec(value)?.[1] : undefined;
+  const closest = [
+    ...(start === undefined ? [] : (list.byFoldedValue.get(fold(start)) ?? [])),
+    ...(list.byBareLabel.get(foldBare(value)) ?? []),
+  ].map((entry) => entry.value);
+  return [...new Set([...closest, ...withWordsOf(list, value)])].slice(0, MAX_SUGGESTIONS);
 }
 
 export class VocabularyStore {
@@ -183,7 +237,7 @@ export class VocabularyStore {
     };
   }
 
-  /** Matches a filter value against its list. When the list cannot be read, the value is `unchecked`. */
+  /** Matches a filter value against its list: as written, then in its plain form, then as a language name without its accents. When the list cannot be read, the value is `unchecked`. */
   async resolve(
     repoType: VocabularyRepoType,
     kind: VocabularyKind,
@@ -192,20 +246,25 @@ export class VocabularyStore {
   ): Promise<ResolvedFilter> {
     const input = text.trim();
     const prefix = isTagInput(repoType, kind) ? '' : `${listName(repoType, kind)}:`;
-    const value = withoutPrefix(input, prefix).trim();
-    const written = { input, kind, repoType, value, otherCodes: [], suggestions: [] };
+    const written = withoutPrefix(input, prefix).trim();
+    // Quotes can stand around the prefix too, so it is looked for again inside them.
+    const plain = plainValue(withoutPrefix(plainValue(written), prefix).trim());
+    const unmatched = { input, kind, repoType, value: plain, otherCodes: [], suggestions: [] };
 
     let list: LoadedList;
     try {
       list = await this.#list(repoType, kind, signal);
     } catch (error) {
       if (signal.aborted || !(error instanceof McpError)) throw error;
-      return { ...written, status: 'unchecked' };
+      return { ...unmatched, status: 'unchecked' };
     }
-    const match = findMatch(list, kind, value);
+    const match =
+      findMatch(list, kind, written) ??
+      findMatch(list, kind, plain) ??
+      (kind === 'language' ? findBareLanguage(list, plain) : undefined);
     return match
-      ? { ...written, ...match, status: 'listed' }
-      : { ...written, status: 'unlisted', suggestions: suggest(list, value) };
+      ? { ...unmatched, ...match, status: 'listed' }
+      : { ...unmatched, status: 'unlisted', suggestions: suggest(list, kind, plain) };
   }
 
   clear(): void {

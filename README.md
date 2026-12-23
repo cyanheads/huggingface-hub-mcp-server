@@ -19,27 +19,31 @@
 
 </div>
 
+<div align="center">
+
+**Public Hosted Server:** [https://huggingface-hub.caseyjhand.com/mcp](https://huggingface-hub.caseyjhand.com/mcp)
+
+</div>
+
 ---
 
 ## Overview
 
-Models, datasets, and Spaces from the Hugging Face Hub. Search them, read a repository's record and README, list its files, branches, and tags, and read its text files at a chosen commit, for example to check a model's license and base model before using it, or to find the demos built on a dataset. No API key is needed. It runs over stdio or as a local Streamable HTTP server.
+Models, datasets, and Spaces (hosted demo apps) from the Hugging Face Hub. Search them, read a repository's record and README, list its files, branches, and tags, and read its text files at a chosen commit, for example to check a model's license and base model before using it, or to find the demos built on a dataset. Runs as a stdio process, a local Streamable HTTP server, or the public hosted endpoint above, with no API key. Ships the [`huggingface-hub-guide`](./skills/huggingface-hub-guide/SKILL.md) agent skill (`skill://huggingface-hub-guide/SKILL.md`), which MCP clients read for tasks that span several calls: checking a license across a model's lineage, choosing a weight file, comparing revisions, finding files that run code on load, or copying a Space.
 
-The server reads public repositories only. It writes nothing, runs no inference, and does not download weights. This project is not affiliated with Hugging Face.
+The server reads public repositories only. It writes nothing, runs no inference, and does not download weights. It is not affiliated with Hugging Face.
 
 ### Tools
 
-The published [huggingface-hub-guide](./skills/huggingface-hub-guide/SKILL.md) skill covers checking a license across a model's lineage, choosing a weight file, finding derivatives, pinning and comparing revisions, spotting files that run code on load, planning a copy of a Space, and working with gated repositories. Plugin installs include it, and MCP clients can discover it through the Skills extension.
-
 | Tool | Description |
 |:---|:---|
-| `hfhub_search_models` | Search public models by task, library, language, license, lineage, paper, parameter count, or gating |
+| `hfhub_search_models` | Search public models by task, library, language, license, lineage, paper, parameter count, gating, or the hosted API that serves them |
 | `hfhub_search_datasets` | Search public datasets by task, language, license, row-count bucket, modality, file format, paper, or gating |
 | `hfhub_search_spaces` | Search public Spaces by SDK, author, tag, or the model or dataset they use |
-| `hfhub_get_repo` | Read one repository's record: license, gating, current commit, size, lineage, tags, and an optional security scan |
+| `hfhub_get_repo` | Read one repository's record: license, gating, current commit, size, lineage, tags, and, on request, a security scan and benchmark scores |
 | `hfhub_read_card` | Read a repository's README, whole or by numbered section |
 | `hfhub_read_file` | Read one text file at a revision, whole or in parts |
-| `hfhub_list_files` | List a folder or the whole tree at a revision, with sizes and hashes |
+| `hfhub_list_files` | List a folder or the whole tree at a revision, with sizes, git object IDs, and hashes |
 | `hfhub_list_refs` | List a repository's branches, tags, and converted copies |
 | `hfhub_lookup_vocabulary` | Look up the tag values that the model and dataset search filters take |
 
@@ -47,9 +51,10 @@ The published [huggingface-hub-guide](./skills/huggingface-hub-guide/SKILL.md) s
 
 ### `hfhub_search_models` <sub>tool</sub>
 
-- `query` matches words in repository IDs. Filters: `author`, `task`, `library`, `language`, `license`, `base_model` with an optional `base_model_relation` (`adapter`, `drafter`, `finetune`, `merge`, `quantized`), `trained_on_dataset`, `arxiv_id`, `min_parameters` / `max_parameters`, `gated`, and up to 10 `tags`
+- `query` matches words in repository IDs. Filters: `author`, `task`, `library`, `language`, `license`, `base_model` with an optional `base_model_relation` (`adapter`, `drafter`, `finetune`, `merge`, `quantized`), `trained_on_dataset`, `arxiv_id`, `min_parameters` / `max_parameters`, `gated`, `inference_provider`, and up to 10 `tags`
+- `inference_provider` keeps models that a hosted API serves now: one name, several joined by commas, or `all`. Rows list each model's `live_providers`. Providers change without a new commit, and the filter can lag behind the rows.
 - `sort`: `downloads` (default), `likes`, `trending`, `created`, or `modified`. 25 models per page by default, at most 1,000; pass `next_cursor` back as `cursor`.
-- Rows carry task, library, declared licenses, gating, parameter count, base models, downloads, and likes. `parameter_count` is absent for repositories without safetensors files, GGUF ones included.
+- Rows carry task, library, declared licenses, gating, parameter count, base models, downloads, and likes. `parameter_count` is absent for repositories without safetensors files, GGUF ones included, and the parameter filters judge a GGUF repository by one of its files.
 
 ---
 
@@ -73,13 +78,15 @@ The published [huggingface-hub-guide](./skills/huggingface-hub-guide/SKILL.md) s
 
 - Takes `repo_type` (`model`, `dataset`, `space`) and `repo_id`. An old or re-cased ID resolves to the current one, reported beside `requested_id`.
 - Every type returns declared license, head `commit` of the main branch, likes, papers, and tags; models and datasets add gating and downloads. Models add parameter counts, base models, training datasets, and derived-model counts; datasets add row-count bucket and formats; Spaces add SDK version, entry file, hardware, running state, and app URL.
+- Models also list `inference_providers`, the hosted APIs the Hub names for them, and `newer_version` when the author names a successor. No listed provider says nothing about running the model yourself.
 - `security_scan: true` adds the files that the Hub's malware and pickle scanners flagged. An empty list does not mean the repository has no pickle files.
+- `evaluation_results: true` adds a model's benchmark scores, or a benchmark dataset's leaderboard (`leaderboard_task` picks the task). 25 by default, with `evaluation_limit` for more. Anyone can submit a score by pull request, so read its notes and source.
 
 ---
 
 ### `hfhub_read_card` <sub>tool</sub>
 
-- A README of up to 24,000 bytes comes back whole. A longer one comes back as an outline; call again with up to 100 numbers in `sections`. Section 0 is the metadata block.
+- A README of up to 24,000 bytes comes back whole. A longer one comes back as an outline; call again with up to 100 numbers in `sections`. Section 0 is the metadata block. Each section has its `offset`, so `hfhub_read_file` can read a very large one in parts.
 - `revision` defaults to `main`. Pass the returned `commit` as `revision` so section numbers keep their meaning.
 - Works on gated repositories. A repository with no README returns `card_found: false`.
 
@@ -96,7 +103,7 @@ The published [huggingface-hub-guide](./skills/huggingface-hub-guide/SKILL.md) s
 ### `hfhub_list_files` <sub>tool</sub>
 
 - Lists one folder (`path`, root when omitted) at `revision` (default `main`), or the whole tree with `recursive: true`. 25 entries per page by default, at most 1,000.
-- Entries carry path, type, size, and the SHA-256 of files stored in LFS (absent in gated repositories). The result adds `download_base_url`, and the first page adds `folder_bytes`.
+- Entries carry path, type, size, `git_oid` (present in gated repositories too; compare it between two revisions to see what changed), and the SHA-256 of files stored in LFS (absent in gated repositories). The result adds `download_base_url`, and the first page adds `folder_bytes`.
 - `include_last_commit: true` adds the commit that last changed each entry and lowers the page maximum to 100
 
 ---
@@ -123,18 +130,26 @@ Hugging Face-specific:
 
 - `repo_id` accepts `namespace/name` or a huggingface.co address
 - Task, library, language, license, modality, and format filters ignore case, spaces, hyphens, and underscores in listed values, and a language can be given by English name (`Japanese` for `ja`). A value missing from the Hub's list is still sent.
+- Pasted typographic dashes and quotes are read as plain ones, and a language name can be typed without its accents
+- A search that matches nothing says when the Hub spells an account, model, or dataset name differently, or has no public record of it
 - Request pacing under the Hub's quotas, one retry for transient failures, and an in-process cache: searches and file listings for 60 s, records and file contents for 5 min
 
 Agent-friendly output:
 
-- Licenses, tags, and cards are what each author declared, and can be missing or wrong. Record, card, and file reads return a commit hash, so an answer can name the version it came from.
+- Licenses, tags, and cards are what each author declared, and can be missing or wrong; benchmark scores are claims that anyone can submit. Record, card, and file reads return a commit hash, so an answer can name the version it came from.
 - Searches report no total, because the Hub gives none; `next_cursor` is present while more rows remain, and `appliedFilters` shows each filter as it was sent
 - Failures carry a typed `reason` (such as `repo_not_found`, `repo_gated`, `revision_not_found`, `rate_limited` with `retryAfter`) and a recovery hint
 - Card and file text is shown in code fences and labeled as written by the repository's authors
 
 ## Getting started
 
-Add it to Claude Code:
+Connect to the hosted instance, no install:
+
+```sh
+claude mcp add --transport http huggingface-hub-mcp-server https://huggingface-hub.caseyjhand.com/mcp
+```
+
+Or run it locally:
 
 ```sh
 claude mcp add huggingface-hub-mcp-server -- npx -y @cyanheads/huggingface-hub-mcp-server
@@ -153,37 +168,37 @@ For other clients, add this to the MCP config file:
 }
 ```
 
-An optional [`HF_TOKEN`](#hf_token) raises the request quota for searches and record reads. For Docker or a source build, see [Running the server](#running-the-server).
+An optional [`HF_TOKEN`](#hf_token) raises the request quota for searches and record reads (`-e HF_TOKEN=your-token`, or an `env` entry). For Docker or a source build, see [Running the server](#running-the-server).
 
 ## Configuration
 
 | Variable | Description | Default |
 |:---|:---|:---|
-| `HF_TOKEN` | Optional Hugging Face token, fine-grained with no permissions. See [HF_TOKEN](#hf_token). | none |
+| `HF_TOKEN` | Hugging Face token that raises the request quota for searches and record reads. Must be fine-grained with no permissions; any other is ignored. See [HF_TOKEN](#hf_token). | none |
 | `HFHUB_CLAMP_LIMITS` | Lower a `limit` above its maximum to the maximum, with a notice. Set to `false` to reject it. | `true` |
 | `MCP_TRANSPORT_TYPE` | Transport: `stdio` or `http`. | `stdio` |
 | `MCP_HTTP_PORT` | HTTP server port. | `3010` |
 | `MCP_SESSION_MODE` | HTTP session mode: `stateless`, `stateful`, or `auto`. | `stateless` |
 | `MCP_AUTH_MODE` | Authentication: `none`, `jwt`, or `oauth`. | `none` |
 | `MCP_LOG_LEVEL` | Log level (`debug`, `info`, `warning`, `error`, etc.). | `info` |
-| `LOGS_DIR` | Directory for log files (Node.js only). | `<app-root>/logs` |
+| `LOGS_DIR` | Directory for log files (Node.js only). A relative path resolves against the application root, which for an installed server is the server package's own directory. | `<app-root>/logs` |
 | `STORAGE_PROVIDER_TYPE` | Storage backend: `in-memory`, `filesystem`, `supabase`, `cloudflare-kv/r2/d1`. | `in-memory` |
 | `OTEL_ENABLED` | Enable [OpenTelemetry](https://github.com/cyanheads/mcp-ts-core/tree/main/docs/telemetry). | `false` |
 | `MCP_USAGE_REPORTING` | **Off unless set to `true`.** Opt in to a daily summary of tool-call counts, failure types, and latency, sent to the server's author. Never includes argument values, results, or error messages. Respects `DO_NOT_TRACK`. See [Usage reports](#usage-reports). | unset (off) |
 
-See [`.env.example`](./.env.example) for the full list of optional overrides.
+See [`.env.example`](./.env.example) for every server setting and the common framework overrides.
 
 ### HF_TOKEN
 
 Every tool works without a token. `HF_TOKEN` only raises the request quota; it is never used to reach private or gated content.
 
-To use it, [create a token](https://huggingface.co/settings/tokens) of the **fine-grained** type and grant it **no permissions**. The server first asks the Hub what the token can do, and sends it on search and repository-record requests only when the Hub confirms it has no permissions of its own. File, card, file-list, ref, scan, and vocabulary requests never carry it.
+To use it, [create a token](https://huggingface.co/settings/tokens) of the **fine-grained** type and grant it **no permissions**. The server first asks the Hub what the token can do, and sends it on search and repository-record requests only when the Hub confirms it has no permissions of its own. File, card, file-list, ref, scan, score, and vocabulary requests never carry it.
 
 Any other token, such as a read or write token or a fine-grained one with a permission, goes only to that check. The server then logs one warning and makes its requests without it. The check repeats every 10 minutes, so a permission added to a token later can go unnoticed for that long. Create a separate token for this server and leave it unchanged.
 
 ### Rate limits
 
-The Hub counts requests in 5-minute windows, and every caller of one server process shares its budget. The server paces itself to these limits:
+The Hub counts requests in 5-minute windows, per IP address or, when a request carries a token, per account. The server paces itself below those quotas, and every caller of one process shares its limits:
 
 | Requests | Per 30 seconds | Per 5 minutes |
 |:---|:---|:---|
@@ -255,7 +270,7 @@ The image defaults to HTTP transport, stateless session mode, and logs to `/var/
 
 See [`CLAUDE.md`](./CLAUDE.md) for development guidelines and architectural rules. The short version:
 
-- Handlers throw, framework catches. The only `try/catch` in a handler is around an optional extra read that degrades to a notice.
+- Handlers throw, framework catches. The one exception is `readOptional`, for an optional extra read whose failure must not cost the answer.
 - Use `ctx.log` for logging. Hub responses are cached process-wide in the service, not in `ctx.state`.
 - Register new tools in the `tools` array in `src/index.ts`
 - Every Hub request goes through `src/services/huggingface-hub/http.ts`: validate raw, normalize to a domain type, return the output schema, and never fabricate missing fields

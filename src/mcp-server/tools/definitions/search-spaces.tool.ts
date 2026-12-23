@@ -11,6 +11,7 @@ import { parseRepoId } from '@/services/huggingface-hub/identifiers.js';
 import { SPACE_SDKS, SPACE_SORTS, type SpaceSearch } from '@/services/huggingface-hub/types.js';
 import { applyCountLimit, countLimit, HUB_PAGE_CAP } from '../count-limit.js';
 import { hubCursor } from '../cursor.js';
+import { checkNames } from '../name-checks.js';
 import { listFilters, searchEnrichment, searchNotice, searchTrailer } from '../notices.js';
 import {
   activityFields,
@@ -160,11 +161,17 @@ export const searchSpaces = tool(TOOL, {
       { ...search, limit: limit.applied, hubCursor: start.value },
       ctx,
     );
+    const names = await checkNames(
+      { author: search.author, uses_model: search.usesModel, uses_dataset: search.usesDataset },
+      { cursor: input.cursor, page },
+      ctx,
+    );
     const notice = searchNotice({
       noun: 'Spaces',
       input,
       appliedFilters,
       limitNotice: limit.notice,
+      names,
       page,
     });
     if (notice) ctx.enrich.notice(notice);

@@ -4,9 +4,10 @@
  */
 
 import { z } from '@cyanheads/mcp-ts-core';
+import { isRecord } from '@cyanheads/mcp-ts-core/utils';
 
 /** An optional field whose null reads as absent. */
-const maybe = <T extends z.ZodType>(schema: T) =>
+export const maybe = <T extends z.ZodType>(schema: T) =>
   schema.nullish().transform((value) => value ?? undefined);
 
 /** `false`, or the approval mode: `auto` or `manual`. */
@@ -24,6 +25,35 @@ const RuntimeSchema = z.object({
   hardware: maybe(z.object({ requested: maybe(z.string()) })),
   domains: maybe(z.array(z.object({ domain: maybe(z.string()) }))),
 });
+
+/** A detail of an entry, absent when it is not text. */
+const ProviderDetailSchema = maybe(z.string()).catch(undefined);
+
+/**
+ * The hosted APIs that serve a model: an object keyed by provider on a record, an array whose entries hold `provider` on a search row. Both read as the array. A list with an entry that names no provider is undefined as a whole, since it would otherwise look complete. Nothing in it fails the model.
+ */
+const InferenceProvidersSchema = z
+  .preprocess(
+    (mapping) =>
+      isRecord(mapping)
+        ? Object.entries(mapping).map(
+            ([provider, entry]) => isRecord(entry) && { ...entry, provider },
+          )
+        : mapping,
+    maybe(
+      z.array(
+        z.object({
+          provider: z.string(),
+          providerId: ProviderDetailSchema,
+          status: ProviderDetailSchema,
+          task: ProviderDetailSchema,
+          adapter: ProviderDetailSchema,
+        }),
+      ),
+    ),
+  )
+  .catch(undefined);
+export type HubInferenceProviders = z.infer<typeof InferenceProvidersSchema>;
 
 /** Fields a search row and a record share, whatever the repository type. */
 const RepoBaseSchema = z.object({
@@ -65,6 +95,7 @@ export const ModelSchema = RepoBaseSchema.extend({
     }),
   ),
   baseModels: maybe(BaseModelsSchema),
+  inferenceProviderMapping: InferenceProvidersSchema,
 });
 export type HubModel = z.infer<typeof ModelSchema>;
 
@@ -105,6 +136,12 @@ export type HubDatasetRecord = z.infer<typeof DatasetRecordSchema>;
 export const SpaceRecordSchema = SpaceSchema.extend(RecordShape);
 export type HubSpaceRecord = z.infer<typeof SpaceRecordSchema>;
 
+/** The name in an account's overview, which each kind of account has under a key of its own. */
+export const OrganizationNameSchema = z
+  .object({ name: z.string() })
+  .transform((organization) => organization.name);
+export const UserNameSchema = z.object({ user: z.string() }).transform(({ user }) => user);
+
 /** Both fields are required, so a changed response fails as unreadable rather than reading as a clean scan. */
 export const SecurityScanSchema = z.object({
   scansDone: z.boolean(),
@@ -116,6 +153,7 @@ export const TreeSchema = z.array(
   z.object({
     type: z.string(),
     path: z.string(),
+    oid: maybe(z.string()),
     size: maybe(z.number()),
     lfs: maybe(z.object({ oid: maybe(z.string()) })),
     lastCommit: maybe(z.object({ id: z.string(), title: z.string(), date: z.string() })),

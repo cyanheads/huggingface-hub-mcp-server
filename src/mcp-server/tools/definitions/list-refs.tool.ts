@@ -15,12 +15,12 @@ import { EMPTY_PAGE_NOTICE, joinNotices } from '../notices.js';
 import { code, fieldLine, joinBlocks, joinLines, nextPageLine, repoFields } from '../render.js';
 import {
   cursorInput,
+  filterByWords,
   nameContainsInput,
   nextCursorOutput,
   repoIdInput,
   repoOutput,
   repoTypeInput,
-  wordMatcher,
 } from '../schema-helpers.js';
 
 const TOOL = 'hfhub_list_refs';
@@ -34,7 +34,7 @@ export const listRefs = tool(TOOL, {
     repo_type: repoTypeInput,
     repo_id: repoIdInput,
     name_contains: nameContainsInput.describe(
-      'Words to find in a branch or tag name. Every word must appear; case and accents are ignored. Omit for all of them.',
+      'Words to find in a branch or tag name. Every word must appear; case, accents, and the style of dashes and quotes are ignored. Omit for all of them.',
     ),
     limit: countLimit(undefined, 25).describe('Refs to return per page.'),
     cursor: cursorInput,
@@ -124,11 +124,8 @@ export const listRefs = tool(TOOL, {
     if (!start.ok) throw ctx.fail('invalid_cursor', start.message);
 
     const { address, refs: all } = await getHubService().listRefs(repo, ctx);
-    let refs = all;
-    if (name_contains !== undefined) {
-      const matches = wordMatcher(name_contains);
-      refs = all.filter(({ name }) => matches(name));
-    }
+    const refs =
+      name_contains === undefined ? all : filterByWords(all, name_contains, ({ name }) => [name]);
     const page = pageRows(refs, start.value ?? 0, input.limit);
 
     ctx.enrich.total(refs.length);

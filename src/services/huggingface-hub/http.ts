@@ -50,6 +50,8 @@ export type HubScope = RequestContext & { readonly signal: AbortSignal };
 
 /** One GET, as the service builds it. */
 export interface HubRequest {
+  /** The user or organization the request asks about, by name. */
+  account?: string;
   /** Names the request in errors and logs, such as `model search`. */
   operation: string;
   query?: readonly (readonly [name: string, value: string])[];
@@ -126,8 +128,27 @@ function secondsToReset(
   return Number.isNaN(date) ? undefined : Math.max(1, Math.ceil((date - Date.now()) / 1_000));
 }
 
+/** Whether a 400 is about `inference_provider`. The Hub words a refused `expand[]` field the same way, and names the place of that one alone. */
+const refusesProvider = (hubMessage: string): boolean =>
+  /invalid option|provider/i.test(hubMessage) && !hubMessage.includes('expand[');
+
 /**
- * Turns a failed fetch into this server's own error, keeping the original as `cause` only: its message and headers are the Hub's, and the Hub's 401 text would read as an authentication failure. An abort and an error raised here pass through unchanged.
+ * Says which of the providers sent the Hub does not know, and which it takes. Its message is the only place that lists them, and leaves out `all`. Nothing but names is taken from it, and when it has none that explain the refusal, neither does this.
+ *
+ * @param sent - The value of `inference_provider`: names joined by commas.
+ */
+function unknownProvider(sent: string, hubMessage: string): string {
+  const options = /expected one of (.*)/.exec(hubMessage)?.[1] ?? '';
+  const names = new Set([...options.matchAll(/"([a-z0-9-]+)"/g)].map(([, name]) => name));
+  const unknown = sent.split(',').filter((name) => name !== 'all' && !names.has(name));
+  if (names.size === 0 || unknown.length === 0) {
+    return `Hugging Face did not accept the inference provider "${sent}".`;
+  }
+  return `Hugging Face has no inference provider ${unknown.map((name) => `"${name}"`).join(', ')}. The names it takes include ${[...names].join(', ')}, and all for any of them.`;
+}
+
+/**
+ * Turns a failed fetch into this server's own error, keeping the original as `cause` only: its message and headers are the Hub's, and the Hub's 401 text would read as an authentication failure. The names of inference providers are the one thing quoted from it. An abort and an error raised here pass through unchanged.
  */
 function classifyFailure(req: HubRequest, error: unknown): unknown {
   if (!(error instanceof McpError)) return error;
@@ -165,6 +186,13 @@ function classifyFailure(req: HubRequest, error: unknown): unknown {
       because,
     );
   }
+  if (status === 404 && req.account !== undefined) {
+    return notFound(
+      `Hugging Face found nothing for the ${operation} of "${req.account}".`,
+      { reason: 'account_not_found' },
+      because,
+    );
+  }
   if (status === 403 && headers['x-error-message'] === 'Access to this resource is disabled.') {
     return forbidden(
       `Hugging Face has disabled access to the ${repo}.`,
@@ -196,8 +224,21 @@ function classifyFailure(req: HubRequest, error: unknown): unknown {
       because,
     );
   }
+  const sent = new Map(req.query);
+  const provider = sent.get('inference_provider');
+  const hubMessage = headers['x-error-message'] ?? '';
+  if (status === 400 && provider !== undefined && refusesProvider(hubMessage)) {
+    return validationError(
+      unknownProvider(provider, hubMessage),
+      { reason: 'unknown_inference_provider' },
+      because,
+    );
+  }
   const entryMissing = status === 404 && hubCode === 'EntryNotFound';
-  if ((status === 400 || entryMissing) && req.query?.some(([name]) => name === 'cursor')) {
+  // Beside a provider, a 400 can be about either one, so there the Hub has to name the cursor.
+  const refusesCursor =
+    sent.has('cursor') && (provider === undefined || /cursor/i.test(hubMessage));
+  if ((status === 400 || entryMissing) && refusesCursor) {
     return validationError(
       'Hugging Face did not accept this cursor.',
       { reason: 'invalid_cursor' },

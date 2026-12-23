@@ -4,6 +4,13 @@
  */
 
 import { z } from '@cyanheads/mcp-ts-core';
+import {
+  plainDashes,
+  plainQuotes,
+  plainValue,
+  plainWords,
+  withoutAccents,
+} from '@/services/huggingface-hub/plain-text.js';
 import { REPO_TYPES } from '@/services/huggingface-hub/types.js';
 
 /** Trims a string and turns a blank one into `undefined`. */
@@ -66,9 +73,19 @@ export const MAX_CHARS = {
   cursor: 6_000,
 } as const;
 
-/** An optional one-line text input. The limit counts what is left after trimming. */
-export const optionalText = (maxChars: number) =>
-  z.preprocess(toOneLine, z.string().max(maxChars).optional());
+/**
+ * An optional one-line text input. The limit counts what is left after trimming and after `toPlain`.
+ *
+ * @param toPlain - Rewrites the line, for an input where a pasted dash or quote is never meant as one.
+ */
+export const optionalText = (
+  maxChars: number,
+  toPlain: (text: string) => string = (text) => text,
+) =>
+  z.preprocess((value) => {
+    const text = toOneLine(value);
+    return typeof text === 'string' ? toPlain(text) : text;
+  }, z.string().max(maxChars).optional());
 
 /**
  * Wraps a number input so that a blank reads as unset. Digits sent as text are read here too, because the framework repairs those only on a field without a preprocess.
@@ -140,32 +157,48 @@ export const cursorInput = optionalText(MAX_CHARS.cursor).describe(
   'next_cursor from the page before. Send it with the same arguments; only limit may change.',
 );
 
-/** `name_contains` of a list this server filters itself, with {@link wordMatcher}. */
-export const nameContainsInput = optionalText(MAX_CHARS.words).describe(
-  'Words to look for. Every word must appear; case and accents are ignored.',
+/** `name_contains` of a list this server filters itself, with {@link filterByWords}. */
+export const nameContainsInput = optionalText(MAX_CHARS.words, (text) =>
+  plainQuotes(plainValue(text)),
+).describe(
+  'Words to look for. Every word must appear; case, accents, and the style of dashes and quotes are ignored.',
 );
 
+/** `text` as {@link filterByWords} compares it. */
 const foldText = (text: string): string =>
-  text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+  plainQuotes(plainDashes(withoutAccents(text))).toLowerCase();
 
-/** A test for whether every word of `filter` appears in at least one of the given texts, ignoring case and accents. */
-export function wordMatcher(filter: string): (...texts: readonly string[]) => boolean {
-  const words = foldText(filter).split(/\s+/).filter(Boolean);
-  return (...texts) => {
-    const folded = texts.map(foldText);
-    return words.every((word) => folded.some((text) => text.includes(word)));
+const withoutQuotes = (text: string): string => text.replaceAll("'", '');
+
+/**
+ * The rows that hold every word of `filter`, each word in at least one of the row's texts, ignoring case, accents, and the style of dashes and quotes. A quote can be a part of a name or stand around a word, so when no row matches with quotes, they are left out on both sides.
+ */
+export function filterByWords<Row>(
+  rows: readonly Row[],
+  filter: string,
+  textsOf: (row: Row) => readonly string[],
+): Row[] {
+  const candidates = rows.map((row) => ({ row, texts: textsOf(row).map(foldText) }));
+  const matching = (read: (text: string) => string): Row[] => {
+    const words = read(foldText(filter)).split(/\s+/).filter(Boolean);
+    if (words.length === 0) return [];
+    return candidates
+      .filter(({ texts }) => words.every((word) => texts.some((text) => read(text).includes(word))))
+      .map(({ row }) => row);
   };
+  const withQuotes = matching((text) => text);
+  return withQuotes.length > 0 ? withQuotes : matching(withoutQuotes);
 }
 
 /** Search inputs with one meaning on every search tool. */
-export const queryInput = optionalText(MAX_CHARS.words).describe(
-  'Words to match in repository IDs; an ID must hold all of them. A whole ID works too.',
+export const queryInput = optionalText(MAX_CHARS.words, plainWords).describe(
+  'Words to match in repository IDs; an ID must hold all of them. A whole ID works too. Quotes are ignored.',
 );
-export const authorInput = optionalText(MAX_CHARS.namespace).describe(
+export const authorInput = optionalText(MAX_CHARS.namespace, plainValue).describe(
   'One user or organization: the namespace before the slash in an ID. Case must match.',
 );
 export const arxivIdInput = optionalText(MAX_CHARS.id).describe(
-  'arXiv ID of a paper the repository is tagged with, such as 2401.12345. An arXiv: prefix, an arxiv.org address, and a version suffix are accepted.',
+  'arXiv ID of a paper the repository is tagged with, such as 2401.12345. An arXiv: prefix, an arxiv.org or huggingface.co/papers address, and a version suffix are accepted.',
 );
 export const gatedInput = optionalFlag(z.boolean().optional()).describe(
   'true for repositories whose files need approval, granted automatically or by the authors; false for open ones. Omit for both.',

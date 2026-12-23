@@ -10,7 +10,7 @@ export const EXAMPLE_CALLS = {
   hfhub_search_models: { query: 'whisper', language: 'Japanese', limit: 6 },
   hfhub_search_datasets: { author: 'example-org', license: 'MIT', sort: 'size' },
   hfhub_search_spaces: { sdk: 'gradio', uses_model: 'example-org/example-model' },
-  hfhub_get_repo: { ...REPO, security_scan: true },
+  hfhub_get_repo: { ...REPO, security_scan: true, evaluation_results: true },
   hfhub_read_card: { ...REPO, sections: [1] },
   hfhub_read_file: { ...REPO, path: 'onnx/config.json', max_chars: 10 },
   hfhub_list_files: { ...REPO, path: 'unet', recursive: true },

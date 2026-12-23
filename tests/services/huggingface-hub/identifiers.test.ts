@@ -7,6 +7,7 @@ import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import {
   currentRepoId,
+  isNamespace,
   parseArxivId,
   parsePath,
   parseRepoId,
@@ -75,6 +76,7 @@ describe('parseRepoId', () => {
         'example-org/example-space',
       ],
       ['https://hf.co/example-org/example-model', 'model', 'example-org/example-model'],
+      ['http://huggingface.co/example-org/example-model', 'model', 'example-org/example-model'],
       ['https://hf.co/datasets/example-org/example-data', 'dataset', 'example-org/example-data'],
       ['https://huggingface.co/example-model', 'model', 'example-model'],
       // As a browser's address bar shows them, without the scheme.
@@ -101,6 +103,24 @@ describe('parseRepoId', () => {
         'example-org/example-model',
       ],
     ])('reads %j as a %s', (input, repoType, id) => {
+      expect(parseRepoId(repoType, input)).toEqual(accepted(id));
+    });
+
+    it.each<[string, RepoType, string]>([
+      ['openai/whisper\u2011large\u2011v3', 'model', 'openai/whisper-large-v3'],
+      ['sentence\u2013transformers/all\u2212MiniLM', 'model', 'sentence-transformers/all-MiniLM'],
+      ['\u201copenai/whisper-large-v3\u201d', 'model', 'openai/whisper-large-v3'],
+      ['"openai/whisper-large-v3"', 'model', 'openai/whisper-large-v3'],
+      ["' example\u2011org/example-data '", 'dataset', 'example-org/example-data'],
+      ['\u00abspaces/example\u2011org/demo\u00bb', 'space', 'example-org/demo'],
+      [
+        '\u201chttps://huggingface.co/datasets/example\u2011org/example\u2011data/?x="y"\u201d',
+        'dataset',
+        'example-org/example-data',
+      ],
+      ['"huggingface.co/example\u2011model"', 'model', 'example-model'],
+      ['hf://datasets/example\u2011org/example-data', 'dataset', 'example-org/example-data'],
+    ])('reads the dashes and quotes of %j as plain', (input, repoType, id) => {
       expect(parseRepoId(repoType, input)).toEqual(accepted(id));
     });
 
@@ -237,7 +257,6 @@ describe('parseRepoId', () => {
   describe('any other host or scheme', () => {
     it.each([
       'https://example.com/org/name',
-      'http://huggingface.co/org/name',
       'https://huggingface.co.example.com/org/name',
       'https://huggingface.co@example.com/org/name',
       'https://example.com/https://huggingface.co/org/name',
@@ -290,6 +309,34 @@ describe('parseRepoId', () => {
       expect(parseRepoId('model', input)).toEqual(refused);
     });
 
+    it.each([
+      ['a quote inside, which dropped could name another repository', 'org/na"me'],
+      ['a quote at one end', '\u201corg/name'],
+      ['a quote around one part', '"org"/name'],
+      ['two pairs of quotes', '""org/name""'],
+      ['quotes around nothing', '\u201c\u201d'],
+      ['a dash that would be a trailing hyphen', 'org/name\u2013'],
+      ['two dashes in a row', 'org/na\u2013\u2013me'],
+      ['a letter with an accent, in quotes', '"org/mod\u00e8le"'],
+    ])('refuses %s, and quotes the text as written', (_case, input) => {
+      expect(refusal(parseRepoId('model', input))).toBe(
+        `"${input}" is not a Hub repository ID in the form namespace/name.`,
+      );
+    });
+
+    it.each([
+      [
+        '\u201cdatasets/example\u2011org/example-data\u201d',
+        '"\u201cdatasets/example\u2011org/example-data\u201d" names a dataset, not a model.',
+      ],
+      [
+        'https://huggingface.co/example\u2011org/example/tree/v\u20111',
+        '"https://huggingface.co/example\u2011org/example/tree/v\u20111" continues past the repository example-org/example. Pass example-org/example alone, and give a revision or path in its own input.',
+      ],
+    ])('says what is wrong with %j by the ID it reads there', (input, message) => {
+      expect(refusal(parseRepoId('model', input))).toBe(message);
+    });
+
     it('refuses an ID whose name is empty', () => {
       expect(parseRepoId('model', 'example-org/')).toEqual(refused);
     });
@@ -340,6 +387,41 @@ describe('parseRepoId', () => {
       }),
       { numRuns: 2_000 },
     );
+  });
+});
+
+describe('isNamespace', () => {
+  it.each(['Qwen', 'a', '01-ai', 'example_org', 'a.b', '_x', 'x'.repeat(96)])(
+    'takes %j',
+    (name) => {
+      expect(isNamespace(name)).toBe(true);
+    },
+  );
+
+  it.each([
+    '',
+    ' ',
+    '.',
+    '..',
+    'a..b',
+    'a--b',
+    'a/b',
+    'Qwen/',
+    'two words',
+    '@qwen',
+    '%2e%2e',
+    '-a',
+    'a-',
+    'a?b',
+    'a#b',
+    'a\\b',
+    'a\n',
+    'sentence\u2011transformers',
+    '\u00e9cole',
+    'a.git',
+    'x'.repeat(97),
+  ])('refuses %j', (text) => {
+    expect(isNamespace(text)).toBe(false);
   });
 });
 
@@ -511,6 +593,9 @@ describe('parseArxivId', () => {
     ['https://arxiv.org/pdf/2401.12345v1.pdf', '2401.12345'],
     ['https://arxiv.org/html/2401.12345v1#S2', '2401.12345'],
     ['https://arxiv.org/abs/2401.12345?context=cs', '2401.12345'],
+    ['https://huggingface.co/papers/2401.12345', '2401.12345'],
+    ['https://hf.co/papers/2401.12345v2', '2401.12345'],
+    ['arxiv.org/abs/2401.12345', '2401.12345'],
   ])('reads %j as %j', (input, id) => {
     expect(parseArxivId(input)).toEqual(accepted(id));
   });
@@ -529,6 +614,8 @@ describe('parseArxivId', () => {
     'https://example.com/abs/2401.12345',
     'https://arxiv.org.example.com/abs/2401.12345',
     'https://arxiv.org/list/2401.12345',
+    'https://huggingface.co/2401.12345',
+    'https://huggingface.co.example.com/papers/2401.12345',
     'doi:10.48550/arXiv.2401.12345',
     // Full-width digits.
     `${char(0xff12)}${char(0xff14)}${char(0xff10)}${char(0xff11)}.12345`,

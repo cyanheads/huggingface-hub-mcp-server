@@ -4,18 +4,21 @@
  */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
-import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { JsonRpcErrorCode, serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import { getHubService } from '@/services/huggingface-hub/hub-service.js';
 import { parseArxivId, parseRepoId } from '@/services/huggingface-hub/identifiers.js';
+import { plainWords } from '@/services/huggingface-hub/plain-text.js';
 import {
   BASE_MODEL_RELATIONS,
   MODEL_SORTS,
   type ModelSearch,
   type VocabularyKind,
 } from '@/services/huggingface-hub/types.js';
+import { fold } from '@/services/huggingface-hub/vocabulary.js';
 import { applyCountLimit, countLimit, HUB_PAGE_CAP } from '../count-limit.js';
 import { hubCursor } from '../cursor.js';
+import { checkNames, resolveBaseModel } from '../name-checks.js';
 import { listFilters, searchEnrichment, searchNotice, searchTrailer } from '../notices.js';
 import {
   activityFields,
@@ -46,10 +49,24 @@ import {
 
 const TOOL = 'hfhub_search_models';
 
+/** Longest `inference_provider`. The names of every provider the Hub knows come to 376 characters. */
+const MAX_PROVIDERS_CHARS = 600;
+
+/**
+ * Reads provider names in the Hub's own form: lowercase, with hyphens, joined by commas. `all` stands alone, since it covers every other name and the Hub refuses it beside one. Empty when the text holds no name.
+ */
+function toProviders(text: string): string {
+  const names = text
+    .split(',')
+    .map((name) => fold(plainWords(name)))
+    .filter(Boolean);
+  return names.includes('all') ? 'all' : [...new Set(names)].join(',');
+}
+
 export const searchModels = tool(TOOL, {
   title: 'Search Hub models',
   description:
-    "Search public models on the Hugging Face Hub by task, library, language, license, author, base model, training dataset, paper, parameter count, or gating, and rank them by downloads, likes, trend, or date. Filters combine with AND. The query matches words in repository IDs, not model card text. Each row gives the model's task, library, declared license, gating, parameter count, base model, downloads, and likes. The Hub reports no match total; next_cursor means more follow. Get exact task, library, license, and language values from hfhub_lookup_vocabulary, and open one model with hfhub_get_repo.",
+    "Search public models on the Hugging Face Hub by task, library, language, license, author, base model, training dataset, paper, parameter count, gating, or the hosted API that serves them, and rank them by downloads, likes, trend, or date. Filters combine with AND. The query matches words in repository IDs, not model card text. Each row gives the model's task, library, declared license, gating, parameter count, base model, live inference providers, downloads, and likes. The Hub reports no match total; next_cursor means more follow. Get exact task, library, license, and language values from hfhub_lookup_vocabulary, and open one model with hfhub_get_repo, which also says when the author names a newer version.",
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     query: queryInput,
@@ -63,7 +80,7 @@ export const searchModels = tool(TOOL, {
     language: languageInput,
     license: licenseInput,
     base_model: optionalText(MAX_CHARS.id).describe(
-      'Current ID of a parent model; a former ID matches nothing. Returns the models derived from it.',
+      'ID of a parent model. Returns the models derived from it. A former ID is read as the current one, which appliedFilters shows. notice says when that could not be checked, and how to list models linked to the former ID alone.',
     ),
     base_model_relation: z
       .preprocess(foldEnum(BASE_MODEL_RELATIONS), z.enum(BASE_MODEL_RELATIONS).optional())
@@ -75,12 +92,15 @@ export const searchModels = tool(TOOL, {
     ),
     arxiv_id: arxivIdInput,
     min_parameters: optionalNumber(wholeNumber(0).optional()).describe(
-      'Fewest parameters, as a whole number: 7000000000 for 7 billion.',
+      'Fewest parameters, as a whole number: 7000000000 for 7 billion. The Hub counts a GGUF repository by one of its files, which can be a small add-on, so a large model can be left out.',
     ),
     max_parameters: optionalNumber(wholeNumber(0).optional()).describe(
-      'Most parameters, as a whole number: 7000000000 for 7 billion.',
+      'Most parameters, as a whole number: 7000000000 for 7 billion. The Hub counts a GGUF repository by one of its files, which can be a small add-on, so much larger models can match.',
     ),
     gated: gatedInput,
+    inference_provider: optionalText(MAX_PROVIDERS_CHARS).describe(
+      'Hosted API that must serve the model now, such as deepinfra or cerebras. Join several with commas to match any of them, or pass all for any provider. An unknown name fails with the names there are.',
+    ),
     tags: tagsInput.describe(
       'Other tags a model must carry, up to 10, each exactly as a record shows it, such as gguf, custom_code, or region:us.',
     ),
@@ -116,6 +136,12 @@ export const searchModels = tool(TOOL, {
               .array(z.string())
               .optional()
               .describe('IDs of the models it derives from.'),
+            live_providers: z
+              .array(z.string())
+              .optional()
+              .describe(
+                'Hosted APIs that serve the model now, by the names inference_provider takes. Empty when none does, and absent when the Hub does not say. It can change without a new commit, and a search by provider can lag behind it. hfhub_get_repo adds the status and task of each provider.',
+              ),
             ...downloadOutput,
             ...activityOutput,
           })
@@ -153,6 +179,13 @@ export const searchModels = tool(TOOL, {
       code: JsonRpcErrorCode.ValidationError,
       when: 'min_parameters is greater than max_parameters',
       recovery: 'Set min_parameters at or below max_parameters and call hfhub_search_models again.',
+    },
+    {
+      reason: 'unknown_inference_provider',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'inference_provider holds a name the Hub does not know, or none at all',
+      recovery:
+        'Call hfhub_search_models again with a provider name from the message. If it lists none, pass all as inference_provider and read the names in live_providers.',
     },
     {
       reason: 'invalid_cursor',
@@ -208,34 +241,63 @@ export const searchModels = tool(TOOL, {
         `min_parameters ${minParameters} is greater than max_parameters ${maxParameters}.`,
       );
     }
+    const inferenceProvider =
+      input.inference_provider === undefined ? undefined : toProviders(input.inference_provider);
+    if (inferenceProvider === '') {
+      throw ctx.fail(
+        'unknown_inference_provider',
+        `inference_provider "${input.inference_provider}" holds no provider name.`,
+      );
+    }
 
     const service = getHubService();
     const resolve = (kind: VocabularyKind, value: string | undefined) =>
       value === undefined ? undefined : service.resolveFilterValue('model', kind, value, ctx);
-    const [task, library, language, license] = await Promise.all([
+    const isFirstPage = input.cursor === undefined;
+    const [parent, task, library, language, license] = await Promise.all([
+      baseModel && isFirstPage ? resolveBaseModel(baseModel.value, ctx) : undefined,
       resolve('task', input.task),
       resolve('library', input.library),
       resolve('language', input.language),
       resolve('license', input.license),
     ]);
 
-    const search = {
-      query: input.query,
-      author: input.author,
-      task: task?.value,
-      library: library?.value,
-      language: language?.value,
-      license: license?.value,
-      baseModel: baseModel?.value,
-      baseModelRelation: input.base_model_relation,
-      trainedOnDataset: trainedOn?.value,
-      arxivId: arxivId?.value,
-      minParameters,
-      maxParameters,
-      gated: input.gated,
-      tags: input.tags,
-      sort: input.sort,
-    } satisfies Omit<ModelSearch, 'hubCursor' | 'limit'>;
+    /** The search by one spelling of `base_model`, and where the caller's cursor continues it. */
+    const searchBy = (baseModelId: string | undefined) => {
+      const search = {
+        query: input.query,
+        author: input.author,
+        task: task?.value,
+        library: library?.value,
+        language: language?.value,
+        license: license?.value,
+        baseModel: baseModelId,
+        baseModelRelation: input.base_model_relation,
+        trainedOnDataset: trainedOn?.value,
+        arxivId: arxivId?.value,
+        minParameters,
+        maxParameters,
+        gated: input.gated,
+        inferenceProvider,
+        tags: input.tags,
+        sort: input.sort,
+      } satisfies Omit<ModelSearch, 'hubCursor' | 'limit'>;
+      const cursors = hubCursor(TOOL, search);
+      return { cursors, search, start: cursors.read(input.cursor) };
+    };
+    let { cursors, search, start } = searchBy(
+      parent?.status === 'other' ? parent.current : baseModel?.value,
+    );
+    if (!start.ok && baseModel) {
+      // A list continues by the ID its first page was searched by. When that is not the one given, it is the current one. A failed lookup fails the call here, since a page by any other ID belongs to another list.
+      const check = await resolveBaseModel(baseModel.value, ctx);
+      if (check.status === 'unchecked') {
+        throw serviceUnavailable(
+          'The current ID of base_model could not be read, and this cursor may belong to the list by that ID. Call hfhub_search_models again with the same arguments.',
+        );
+      }
+      if (check.status === 'other') ({ cursors, search, start } = searchBy(check.current));
+    }
     const appliedFilters = listFilters({
       query: search.query,
       author: search.author,
@@ -250,12 +312,10 @@ export const searchModels = tool(TOOL, {
       min_parameters: search.minParameters,
       max_parameters: search.maxParameters,
       gated: search.gated,
+      inference_provider: search.inferenceProvider,
       tags: search.tags,
     });
     ctx.enrich({ appliedFilters });
-
-    const cursors = hubCursor(TOOL, search);
-    const start = cursors.read(input.cursor);
     if (!start.ok) throw ctx.fail('invalid_cursor', start.message);
 
     const limit = applyCountLimit(input.limit, HUB_PAGE_CAP, TOOL);
@@ -263,11 +323,17 @@ export const searchModels = tool(TOOL, {
       { ...search, limit: limit.applied, hubCursor: start.value },
       ctx,
     );
+    const names = await checkNames(
+      { author: search.author, trained_on_dataset: search.trainedOnDataset },
+      { cursor: input.cursor, page },
+      ctx,
+    );
     const notice = searchNotice({
       noun: 'models',
       input,
       appliedFilters,
       limitNotice: limit.notice,
+      names: { ...names, base_model: parent },
       page,
       resolved: [task, library, language, license].filter((filter) => filter !== undefined),
     });
@@ -298,6 +364,7 @@ export const searchModels = tool(TOOL, {
               'Base model relation': model.base_model_relation,
               'Base models': model.base_models,
             }),
+            fieldLine({ 'Live providers': model.live_providers }),
             fieldLine(activityFields(model)),
           ),
         ),

@@ -92,13 +92,20 @@ const SIZE_CATEGORIES = [
   'n>1T',
 ];
 
-/** Runs a search that matches nothing, and gives back what it sent and what it said. */
+/** Runs a search that matches one dataset, and gives back what it sent. */
 async function searchFor(args: Record<string, unknown>) {
   hub.answerTagLists('dataset', tagLists);
-  hub.answer(PATH, json([]));
+  hub.answer(PATH, json([{ id: 'a/b' }]));
   const { data } = await callList(searchDatasets, args);
   const url = hub.requests().at(-1);
   return { data, sent: filtersOf(url), url };
+}
+
+/** Runs a search that matches nothing. */
+async function matchNothing(args: Record<string, unknown>) {
+  hub.answerTagLists('dataset', tagLists);
+  hub.answer(PATH, json([]));
+  return (await callList(searchDatasets, args)).data;
 }
 
 describe('definition', () => {
@@ -107,7 +114,7 @@ describe('definition', () => {
       name: 'hfhub_search_datasets',
       title: 'Search Hub datasets',
       description:
-        "Search public datasets on the Hugging Face Hub by task, language, license, row-count bucket, modality, file format, author, paper, or gating, and rank them by downloads, likes, trend, date, or size in bytes. Filters combine with AND. The query matches words in repository IDs, not descriptions. Each row gives the dataset's description excerpt, tasks, declared licenses, row-count bucket, size in bytes, formats, languages, gating, and downloads. The Hub reports no match total; next_cursor means more follow. Get exact filter values from hfhub_lookup_vocabulary with repo_type dataset, and open one dataset with hfhub_get_repo.",
+        "Search public datasets on the Hugging Face Hub by task, language, license, row-count bucket, modality, file format, author, paper, or gating, and rank them by downloads, likes, trend, date, or size in bytes. Filters combine with AND. The query matches words in repository IDs, not descriptions. Each row gives the dataset's description excerpt, tasks, declared licenses, row-count bucket, size in bytes, formats, languages, gating, and downloads. The Hub reports no match total; next_cursor means more follow. Get exact filter values from hfhub_lookup_vocabulary with repo_type dataset, and open one dataset with hfhub_get_repo. To find benchmarks that have a leaderboard, pass benchmark:official in tags; hfhub_get_repo reads the leaderboard.",
       annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     });
   });
@@ -334,6 +341,9 @@ describe('filter values', () => {
     [{ format: 'format:JSON' }, 'format:json'],
     [{ format: 'webdataset' }, 'format:webdataset'],
     [{ license: 'unknown' }, 'license:unknown'],
+    [{ task: '\u201ctext\u2011classification\u201d' }, 'task_categories:text-classification'],
+    [{ modality: 'time\u2011series' }, 'modality:timeseries'],
+    [{ format: '"parquet"' }, 'format:parquet'],
   ])('reads %j by the published lists', async (args, filter) => {
     expect((await searchFor(args)).sent).toEqual([`filter=${filter}`]);
   });
@@ -374,7 +384,9 @@ describe('filter values', () => {
       format: 'parquet',
     });
     expect(data.datasets).toHaveLength(4);
-    expect(data).not.toHaveProperty('notice');
+    expect(data.notice).toBe(
+      'The Hub\'s language list could not be loaded, so "en" was sent unchecked.',
+    );
     expect(data.appliedFilters).toEqual([
       'task=robotics',
       'language=en',
@@ -700,7 +712,7 @@ describe('notice', () => {
       'No datasets matched. "xlsx" is not in the Hub\'s format list. Look it up with hfhub_lookup_vocabulary (repo_type: dataset, kind: format).',
     ],
     [
-      { author: 'salesforce' },
+      { author: 'Salesforce/' },
       'No datasets matched. author must match the namespace exactly, including case.',
     ],
     [
@@ -713,7 +725,16 @@ describe('notice', () => {
     ],
     [{ size_category: 'n>1T' }, 'No datasets matched.'],
   ])('explains why %j matched nothing', async (args, notice) => {
-    expect((await searchFor(args)).data.notice).toBe(notice);
+    expect((await matchNothing(args)).notice).toBe(notice);
+  });
+
+  it('names the account that differs from author in case, and keeps the filter as it was sent', async () => {
+    hub.answer('/api/organizations/salesforce/overview', json({ name: 'Salesforce' }));
+    const data = await matchNothing({ author: 'salesforce' });
+    expect(data.notice).toBe(
+      "No datasets matched. The Hub's current name for this account is Salesforce; search again with author set to it.",
+    );
+    expect(data.appliedFilters).toEqual(['author=salesforce']);
   });
 
   it('says how a language name was read, with rows or without', async () => {
@@ -729,9 +750,46 @@ describe('notice', () => {
     );
   });
 
+  it.each([
+    ['fr', 'Language fr is also tagged fra, so search that code too for a complete list.'],
+    ['fra', 'Language fra is also tagged fr, so search that code too for a complete list.'],
+    [
+      'jp',
+      'The Hub lists jp without a language name, so authors may use another code. Look the language up by its English name with hfhub_lookup_vocabulary (repo_type: dataset, kind: language).',
+    ],
+    [
+      'pt-BR',
+      '"pt-BR" is not in the Hub\'s language list, which has pt, so these rows are only repositories tagged with exactly that text. Look it up with hfhub_lookup_vocabulary (repo_type: dataset, kind: language).',
+    ],
+  ])('says that the rows of language %s can be a part of the answer', async (language, text) => {
+    hub.answerTagLists('dataset', {
+      language: [
+        ...tagLists.language,
+        { id: 'language:jp', label: 'jp', type: 'language' },
+        { id: 'language:pt', label: 'Portuguese', type: 'language' },
+      ],
+    });
+    hub.answer(PATH, json(datasetsPage));
+    const { data } = await callList(searchDatasets, { language });
+    expect(data.notice).toBe(text);
+    expect(data.appliedFilters).toEqual([`language=${language}`]);
+  });
+
+  it.each([{ task: 'other' }, { license: 'unknown' }, { modality: 'smell' }, { format: 'xlsx' }])(
+    'says nothing when the unlisted %j has rows, which are what was asked for',
+    async (args) => {
+      hub.answerTagLists('dataset', tagLists);
+      hub.answer(PATH, json(datasetsPage));
+      const { data } = await callList(searchDatasets, args);
+      expect(data.datasets).toHaveLength(4);
+      expect(data).not.toHaveProperty('notice');
+    },
+  );
+
   it('joins every fragment in order', async () => {
     hub.answerTagLists('dataset', { ...tagLists, modality: 404 });
     hub.answer(PATH, json([]));
+    hub.answer('/api/organizations/a/overview', new Response('', { status: 403 }));
     const { data } = await callList(searchDatasets, {
       query: 'q',
       author: 'a',
@@ -757,7 +815,7 @@ describe('notice', () => {
   });
 
   it('escapes caller text, which the filters show exactly', async () => {
-    const { data } = await searchFor({ format: HOSTILE_LINE });
+    const data = await matchNothing({ format: HOSTILE_LINE });
     expect(data.appliedFilters).toEqual([`format=${HOSTILE_LINE}`]);
     expect(data.notice).toContain('"\\`a\\` \\`\\`b\\`\\` \\[c\\](https://example.com)');
   });

@@ -8,6 +8,7 @@ import {
   EMPTY_PAGE_NOTICE,
   joinNotices,
   listFilters,
+  type NameChecks,
   type SearchOutcome,
   searchNotice,
   searchTrailer,
@@ -92,7 +93,8 @@ describe('searchNotice', () => {
     expect(
       noticeOf({
         ...FILLED,
-        input: { query: 'a', author: 'b', base_model: 'e/f', trained_on_dataset: 'c/d' },
+        input: { query: 'a', author: 'b', inference_provider: 'groq' },
+        names: { base_model: { status: 'missing', sent: 'e/f' } },
         appliedFilters: ['query=a', 'author=b'],
         resolved: [filter({ status: 'unlisted' }), filter({ status: 'unchecked' })],
       }),
@@ -138,6 +140,94 @@ describe('searchNotice', () => {
     );
   });
 
+  const language = (fields: Partial<ResolvedFilter>) => filter({ kind: 'language', ...fields });
+  const LOOKUP = 'with hfhub_lookup_vocabulary (repo_type: model, kind: language).';
+
+  it.each<[string, Partial<ResolvedFilter>, string]>([
+    [
+      'a code that shares its label',
+      { input: 'fas', value: 'fas', givenCode: 'named', otherCodes: ['fa'] },
+      'Language fas is also tagged fa, so search that code too for a complete list.',
+    ],
+    [
+      'a code that shares its label with several',
+      { input: 'FA', value: 'fa', givenCode: 'named', otherCodes: ['fas', 'per'] },
+      'Language fa is also tagged fas, per, so search those codes too for a complete list.',
+    ],
+    [
+      'a code without a name',
+      { input: 'jp', value: 'jp', givenCode: 'nameless' },
+      `The Hub lists jp without a language name, so authors may use another code. Look the language up by its English name ${LOOKUP}`,
+    ],
+  ])('says on the first page, rows or none, what %s can miss', (_case, fields, text) => {
+    const resolved = [language(fields)];
+    expect(noticeOf({ ...FILLED, resolved })).toBe(text);
+    expect(noticeOf({ resolved })).toBe(`No models matched. ${text}`);
+    expect(noticeOf({ ...FILLED, input: { cursor: 'x' }, resolved })).toBeUndefined();
+    expect(noticeOf({ input: { cursor: 'x' }, resolved })).toBe(EMPTY_PAGE_NOTICE);
+  });
+
+  it('has nothing to say about a code with a label of its own', () => {
+    const resolved = [language({ input: 'yue', value: 'yue', givenCode: 'named' })];
+    expect(noticeOf({ ...FILLED, resolved })).toBeUndefined();
+    expect(noticeOf({ resolved })).toBe('No models matched.');
+  });
+
+  it.each([
+    [[], ''],
+    [['zh'], ', which has zh'],
+  ])('says what the rows of an unlisted language are (similar: %j)', (suggestions, similar) => {
+    const resolved = [language({ status: 'unlisted', value: 'zh-CN', suggestions })];
+    const start = `"zh-CN" is not in the Hub's language list${similar}`;
+    expect(noticeOf({ ...FILLED, resolved })).toBe(
+      `${start}, so these rows are only repositories tagged with exactly that text. Look it up ${LOOKUP}`,
+    );
+    expect(noticeOf({ resolved })).toBe(`No models matched. ${start}. Look it up ${LOOKUP}`);
+    expect(noticeOf({ ...FILLED, input: { cursor: 'x' }, resolved })).toBeUndefined();
+  });
+
+  it('says beside rows that a language could not be checked, and stays silent on a later page', () => {
+    const resolved = [language({ status: 'unchecked', value: 'fa' })];
+    expect(noticeOf({ ...FILLED, resolved })).toBe(
+      'The Hub\'s language list could not be loaded, so "fa" was sent unchecked.',
+    );
+    expect(noticeOf({ ...FILLED, input: { cursor: 'x' }, resolved })).toBeUndefined();
+  });
+
+  it.each(['task', 'library', 'license', 'modality', 'format'] as const)(
+    'has nothing to say about a %s outside its list, or unchecked, beside a language that has',
+    (kind) => {
+      const listed = language({ value: 'zh', givenCode: 'named', otherCodes: ['zho'] });
+      expect(
+        noticeOf({
+          ...FILLED,
+          resolved: [
+            filter({ kind, status: 'unlisted' }),
+            filter({ kind, status: 'unchecked' }),
+            listed,
+          ],
+        }),
+      ).toBe('Language zh is also tagged zho, so search that code too for a complete list.');
+    },
+  );
+
+  it('puts what a language can miss between the limit and the spelling of an ID', () => {
+    expect(
+      noticeOf({
+        ...FILLED,
+        limitNotice: 'limit 5000 is above the 1000-row maximum, so 1000 was applied.',
+        input: { trained_on_dataset: 'a/b' },
+        resolved: [language({ value: 'zh', givenCode: 'named', otherCodes: ['zho'] })],
+      }),
+    ).toBe(
+      [
+        'limit 5000 is above the 1000-row maximum, so 1000 was applied.',
+        'Language zh is also tagged zho, so search that code too for a complete list.',
+        "Rows cover one spelling of trained_on_dataset. Authors type a dataset's current ID, a former one, or its name without the namespace, so search the other spellings too for a complete list.",
+      ].join(' '),
+    );
+  });
+
   it.each([
     [
       'without suggestions',
@@ -179,28 +269,182 @@ describe('searchNotice', () => {
       'query matches words in repository IDs, not card text; try fewer words.',
     ],
     [
-      { trained_on_dataset: 'a/b' },
-      'Authors type dataset IDs by hand, so try the name without its namespace.',
+      { inference_provider: 'groq' },
+      'inference_provider counts only models a provider serves now, so a valid name can match none.',
     ],
     [{ tags: ['MCP-Server'] }, 'tags must match exactly, including case.'],
+  ])('explains an input that is easy to get wrong: %j', (input, text) => {
+    expect(noticeOf({ input })).toBe(`No models matched. ${text}`);
+  });
+
+  it.each([
     [
-      { base_model: 'gpt2' },
-      'base_model must be the current ID of the parent; hfhub_get_repo gives it for a former one.',
+      { trained_on_dataset: 'a/b' },
+      "Rows cover one spelling of trained_on_dataset. Authors type a dataset's current ID, a former one, or its name without the namespace, so search the other spellings too for a complete list.",
     ],
     [
       { uses_model: 'a/b' },
-      'A Space can link a repository by a former ID, so try that spelling too.',
-    ],
-    [
-      { uses_dataset: 'a/b' },
-      'A Space can link a repository by a former ID, so try that spelling too.',
+      'Rows cover one spelling of uses_model. A Space can link a repository by its current ID or a former one, so search the other spellings too for a complete list.',
     ],
     [
       { uses_model: 'a/b', uses_dataset: 'c/d' },
-      'A Space can link a repository by a former ID, so try that spelling too.',
+      'Rows cover one spelling of uses_model and uses_dataset. A Space can link a repository by its current ID or a former one, so search the other spellings too for a complete list.',
     ],
-  ])('explains an input that is easy to get wrong: %j', (input, text) => {
-    expect(noticeOf({ input })).toBe(`No models matched. ${text}`);
+  ])('says on the first page that rows cover one spelling of an ID: %j', (input, text) => {
+    expect(noticeOf({ ...FILLED, input })).toBe(text);
+    expect(noticeOf({ ...FILLED, input: { ...input, cursor: 'c' } })).toBeUndefined();
+  });
+
+  describe('about a name that was looked up', () => {
+    const CASE = 'author must match the namespace exactly, including case.';
+    const FORMER_LINK = 'A Space can link a repository by a former ID, so try that spelling too.';
+    const HAND_TYPED =
+      'Authors type dataset IDs by hand, so try a former ID, or the name without its namespace.';
+    const other = (sent: string, current: string) => ({ status: 'other', sent, current }) as const;
+    const as = (status: 'disabled' | 'exact' | 'missing' | 'unchecked', sent = 'a/b') => ({
+      status,
+      sent,
+    });
+    /** The input that comes with a check, as far as the notice reads it. */
+    const inputOf = (names: NameChecks) => (names.author ? { author: names.author.sent } : {});
+
+    it.each<[NameChecks, string | undefined]>([
+      [
+        { author: other('qwen', 'Qwen') },
+        "The Hub's current name for this account is Qwen; search again with author set to it.",
+      ],
+      [
+        { author: as('exact', 'THUDM') },
+        'author is spelled correctly: the Hub has an account named THUDM.',
+      ],
+      [
+        { author: as('missing', 'qwne') },
+        'The Hub has no public user or organization "qwne", so check the spelling of author.',
+      ],
+      [{ author: as('unchecked', 'qwen') }, CASE],
+      [
+        { trained_on_dataset: other('squad', 'rajpurkar/squad') },
+        "The Hub's current ID for this dataset is rajpurkar/squad; search again with trained_on_dataset set to it.",
+      ],
+      [{ trained_on_dataset: as('exact') }, HAND_TYPED],
+      [
+        { trained_on_dataset: as('missing') },
+        'The Hub has no public dataset "a/b", so check the spelling of trained_on_dataset, unless the dataset was deleted or made private: links to it still match.',
+      ],
+      [{ trained_on_dataset: as('disabled') }, HAND_TYPED],
+      [{ trained_on_dataset: as('unchecked') }, HAND_TYPED],
+      [
+        { trained_on_dataset: as('unchecked', 'squad') },
+        'Authors type dataset IDs by hand, so try a former ID, or one with a namespace.',
+      ],
+      [
+        { uses_model: other('gpt2', 'openai-community/gpt2') },
+        "The Hub's current ID for this model is openai-community/gpt2; search again with uses_model set to it.",
+      ],
+      [{ uses_model: as('exact') }, FORMER_LINK],
+      [
+        { uses_model: as('missing') },
+        'The Hub has no public model "a/b", so check the spelling of uses_model, unless the model was deleted or made private: links to it still match.',
+      ],
+      [{ uses_model: as('disabled') }, FORMER_LINK],
+      [{ uses_model: as('unchecked') }, FORMER_LINK],
+      [
+        { uses_dataset: other('A/b', 'a/b') },
+        "The Hub's current ID for this dataset is a/b; search again with uses_dataset set to it.",
+      ],
+      [{ uses_dataset: as('unchecked') }, FORMER_LINK],
+      [
+        { base_model: as('missing') },
+        'The Hub has no public model "a/b", so check the spelling of base_model, unless the model was deleted or made private: links to it still match.',
+      ],
+      [
+        { base_model: as('disabled') },
+        'The Hub has no public model "a/b", so check the spelling of base_model, unless the model was deleted or made private: links to it still match.',
+      ],
+      [
+        { base_model: as('unchecked') },
+        'The current ID of base_model could not be checked, so "a/b" was sent as written. A former ID, or one in another case, finds only a part of its models or none: search again to check it.',
+      ],
+      [{ base_model: as('exact') }, undefined],
+    ])('has one sentence on an empty page: %j', (names, text) => {
+      expect(noticeOf({ input: inputOf(names), names })).toBe(
+        ['No models matched.', text].filter(Boolean).join(' '),
+      );
+    });
+
+    it.each<[string, NameChecks, string[]]>([
+      [
+        'both links the same way',
+        { uses_model: as('exact'), uses_dataset: as('unchecked') },
+        [FORMER_LINK],
+      ],
+      [
+        'a wrong one before a right one',
+        { uses_model: as('exact'), uses_dataset: as('missing', 'c/d') },
+        [
+          'The Hub has no public dataset "c/d", so check the spelling of uses_dataset, unless the dataset was deleted or made private: links to it still match.',
+          FORMER_LINK,
+        ],
+      ],
+      [
+        'two wrong ones, each in its own words',
+        { author: other('qwen', 'Qwen'), uses_model: as('missing') },
+        [
+          "The Hub's current name for this account is Qwen; search again with author set to it.",
+          'The Hub has no public model "a/b", so check the spelling of uses_model, unless the model was deleted or made private: links to it still match.',
+        ],
+      ],
+      [
+        'an account that is right beside a dataset that could not be checked',
+        { author: as('exact', 'a'), trained_on_dataset: as('unchecked') },
+        ['author is spelled correctly: the Hub has an account named a.', HAND_TYPED],
+      ],
+    ])('says for two names %s', (_case, names, sentences) => {
+      expect(noticeOf({ input: inputOf(names), names })).toBe(
+        ['No models matched.', ...sentences].join(' '),
+      );
+    });
+
+    it('says of a base model that could not be checked that its rows can be stray, first page only', () => {
+      const names = { base_model: as('unchecked', 'gpt2') };
+      const resolved = [language({ value: 'zh', givenCode: 'named', otherCodes: ['zho'] })];
+      expect(noticeOf({ ...FILLED, names, resolved })).toBe(
+        [
+          'The current ID of base_model could not be checked, so "gpt2" was sent as written. A former ID, or one in another case, finds only a part of its models or none: search again to check it.',
+          'Language zh is also tagged zho, so search that code too for a complete list.',
+        ].join(' '),
+      );
+      expect(noticeOf({ ...FILLED, input: { cursor: 'c' }, names })).toBeUndefined();
+    });
+
+    it('says that models can be linked to the former ID of a base model alone, first page only', () => {
+      const names = { base_model: other('gpt2', 'openai-community/gpt2') };
+      const sentence =
+        'base_model was read as openai-community/gpt2, the current ID of gpt2. Models can still be linked to the former ID alone: to list those, search again without base_model and with base_model:gpt2 in tags.';
+      expect(noticeOf({ ...FILLED, names })).toBe(sentence);
+      expect(noticeOf({ names })).toBe(`No models matched. ${sentence}`);
+      expect(noticeOf({ ...FILLED, input: { cursor: 'c' }, names })).toBeUndefined();
+      expect(noticeOf({ ...FILLED, names: { base_model: other('Qwen/x', 'qwen/X') } })).toBe(
+        undefined,
+      );
+    });
+
+    it('escapes the names, which the Hub or its users chose', () => {
+      const text = '`a` [b](c)';
+      const escaped = '\\`a\\` \\[b\\](c)';
+      expect(
+        noticeOf({
+          input: { author: text },
+          names: { author: other(text, text), uses_model: as('missing', text) },
+        }),
+      ).toBe(
+        [
+          'No models matched.',
+          `The Hub's current name for this account is ${escaped}; search again with author set to it.`,
+          `The Hub has no public model "${escaped}", so check the spelling of uses_model, unless the model was deleted or made private: links to it still match.`,
+        ].join(' '),
+      );
+    });
   });
 
   it('suggests dropping a filter only when there are two or more', () => {
@@ -217,9 +461,13 @@ describe('searchNotice', () => {
         input: {
           author: 'a',
           query: 'b',
-          base_model: 'e/f',
+          inference_provider: 'groq',
           tags: ['t'],
           trained_on_dataset: 'c/d',
+        },
+        names: {
+          base_model: { status: 'missing', sent: 'e/f' },
+          trained_on_dataset: { status: 'exact', sent: 'c/d' },
         },
         appliedFilters: ['author=a', 'query=b'],
         resolved: [
@@ -234,13 +482,14 @@ describe('searchNotice', () => {
         'limit 5000 is above the 1000-row maximum, so 1000 was applied.',
         'Language "German" was read as de; deu is also in use.',
         'No models matched.',
+        'The Hub has no public model "e/f", so check the spelling of base_model, unless the model was deleted or made private: links to it still match.',
         '"t" is not in the Hub\'s task list. Look it up with hfhub_lookup_vocabulary (repo_type: model, kind: task).',
         '"u" is not in the Hub\'s library list. Look it up with hfhub_lookup_vocabulary (repo_type: model, kind: library).',
         'The Hub\'s license list could not be loaded, so "l" was sent unchecked.',
         'author must match the namespace exactly, including case.',
         'query matches words in repository IDs, not card text; try fewer words.',
-        'base_model must be the current ID of the parent; hfhub_get_repo gives it for a former one.',
-        'Authors type dataset IDs by hand, so try the name without its namespace.',
+        'Authors type dataset IDs by hand, so try a former ID, or the name without its namespace.',
+        'inference_provider counts only models a provider serves now, so a valid name can match none.',
         'tags must match exactly, including case.',
         'Filters combine with AND; drop one and search again.',
       ].join(' '),
@@ -264,6 +513,24 @@ describe('searchNotice', () => {
         'No models matched.',
         `"${escaped}" is not in the Hub's library list, which has ${escaped}. Look it up with hfhub_lookup_vocabulary (repo_type: model, kind: library).`,
         `The Hub's library list could not be loaded, so "${escaped}" was sent unchecked.`,
+      ].join(' '),
+    );
+    expect(
+      noticeOf({
+        ...FILLED,
+        resolved: [
+          language({ value: text, givenCode: 'named', otherCodes: [text] }),
+          language({ value: text, givenCode: 'nameless' }),
+          language({ status: 'unlisted', value: text, suggestions: [text] }),
+          language({ status: 'unchecked', value: text }),
+        ],
+      }),
+    ).toBe(
+      [
+        `Language ${escaped} is also tagged ${escaped}, so search that code too for a complete list.`,
+        `The Hub lists ${escaped} without a language name, so authors may use another code. Look the language up by its English name ${LOOKUP}`,
+        `"${escaped}" is not in the Hub's language list, which has ${escaped}, so these rows are only repositories tagged with exactly that text. Look it up ${LOOKUP}`,
+        `The Hub's language list could not be loaded, so "${escaped}" was sent unchecked.`,
       ].join(' '),
     );
   });

@@ -10,6 +10,7 @@ import {
   FolderSizeSchema,
   ModelRecordSchema,
   ModelSchema,
+  OrganizationNameSchema,
   RefsSchema,
   SecurityScanSchema,
   SpaceRecordSchema,
@@ -17,6 +18,7 @@ import {
   TagSchema,
   TreeSchema,
   UnprivilegedTokenSchema,
+  UserNameSchema,
 } from '@/services/huggingface-hub/schemas.js';
 import recordDatasetNoCard from '../../fixtures/huggingface-hub/record-dataset-no-card.json' with {
   type: 'json',
@@ -147,6 +149,64 @@ describe('nested model fields', () => {
   });
 });
 
+describe('inferenceProviderMapping', () => {
+  /** Reads a mapping as a search row and as a record, which must agree. */
+  const read = (inferenceProviderMapping?: unknown) => {
+    const model = { id: 'a/b', inferenceProviderMapping };
+    const [row] = ModelSchema.array().parse([model]);
+    const record = ModelRecordSchema.parse(model);
+    expect(record.inferenceProviderMapping).toEqual(row?.inferenceProviderMapping);
+    return row?.inferenceProviderMapping;
+  };
+
+  it('reads the object of a record and the array of a search row as one list', () => {
+    const cerebras = { providerId: 'gpt-oss-120b', status: 'live', task: 'conversational' };
+    const falAi = { ...cerebras, adapter: 'lora', status: 'error' };
+    const list = [
+      { provider: 'cerebras', ...cerebras },
+      { provider: 'fal-ai', ...falAi },
+    ];
+    expect(read({ cerebras: { ...cerebras, isModelAuthor: false }, 'fal-ai': falAi })).toEqual(
+      list,
+    );
+    expect(
+      read([
+        { _id: '0', provider: 'cerebras', ...cerebras, type: 'single-model' },
+        { provider: 'fal-ai', ...falAi, adapterWeightsPath: 'a.safetensors', performance: {} },
+      ]),
+    ).toEqual(list);
+  });
+
+  it.each([[{}], [[]]])('reads %j as a list of none', (mapping) => {
+    expect(read(mapping)).toEqual([]);
+  });
+
+  it.each([[undefined], [null]])('reads %j as nothing said, not as none', (mapping) => {
+    expect(read(mapping)).toBeUndefined();
+  });
+
+  it.each([null, 7, ['live'], { a: 1 }])('leaves out a detail that is %j', (odd) => {
+    const details = { providerId: odd, status: 'live', task: odd, adapter: odd };
+    const expected = [{ provider: 'cerebras', status: 'live' }];
+    expect(read({ cerebras: details })).toEqual(expected);
+    expect(read([{ provider: 'cerebras', ...details }])).toEqual(expected);
+  });
+
+  it.each<[string, unknown]>([
+    ['an entry without a name', [{ provider: 'groq', status: 'live' }, { status: 'live' }]],
+    ['a name that is a number', [{ provider: 7, status: 'live' }]],
+    ['a null entry', [{ provider: 'groq', status: 'live' }, null]],
+    ['a null under a name', { groq: { status: 'live' }, cerebras: null }],
+    ['a text under a name', { cerebras: 'live' }],
+    ['names alone', ['groq', 'cerebras']],
+    ['text', 'groq'],
+    ['a number', 7],
+    ['a flag', false],
+  ])('reads the whole list as unknown, and the model all the same, for %s', (_case, mapping) => {
+    expect(read(mapping)).toBeUndefined();
+  });
+});
+
 describe('Space runtime', () => {
   it('reads hardware that is null while a Space is down as absent', () => {
     const space = SpaceSchema.parse({
@@ -199,15 +259,18 @@ describe('SecurityScanSchema', () => {
 
 describe('TreeSchema', () => {
   it('reads files, folders, and LFS entries', () => {
-    expect(TreeSchema.parse(tree).map(({ type, path, lfs }) => [type, path, lfs?.oid])).toEqual([
-      ['directory', 'scheduler', undefined],
-      ['directory', 'unet', undefined],
-      ['file', '.gitattributes', undefined],
-      ['file', 'LICENSE.md', undefined],
-      ['file', 'pipeline.png', undefined],
+    expect(
+      TreeSchema.parse(tree).map(({ type, path, oid, lfs }) => [type, path, oid, lfs?.oid]),
+    ).toEqual([
+      ['directory', 'scheduler', '9a635822cf47a3cf04833cac06ce98d74dd2fd77', undefined],
+      ['directory', 'unet', '01270685183a62296c9b774b4155895a27084ec2', undefined],
+      ['file', '.gitattributes', '7691f136a2661ab8fa1e9396a024016ae8aa4799', undefined],
+      ['file', 'LICENSE.md', 'af7e355e31c0d976933aa0d06759611151ad8c39', undefined],
+      ['file', 'pipeline.png', '6b1b855d1990dae016602a5855581b4c23cee376', undefined],
       [
         'file',
         'unet/diffusion_model.safetensors',
+        'a4e26e69370f72c43e5b5f53879919c86bcd6822',
         '31e35c80fc4829d14f90153f4c74cd59c90b779f6afe05a74cd6120b893f7e5b',
       ],
     ]);
@@ -222,9 +285,10 @@ describe('TreeSchema', () => {
   });
 
   it('reads an entry with only its type and path, and an empty folder', () => {
-    expect(TreeSchema.parse([{ type: 'file', path: 'a', size: null, lfs: null }])[0]).toMatchObject(
-      { type: 'file', path: 'a' },
-    );
+    const [entry] = TreeSchema.parse([
+      { type: 'file', path: 'a', oid: null, size: null, lfs: null },
+    ]);
+    expect(entry).toEqual({ type: 'file', path: 'a' });
     expect(TreeSchema.parse([])).toEqual([]);
   });
 
@@ -255,6 +319,17 @@ describe('RefsSchema', () => {
     const ref: Record<string, string> = { name: 'main', ref: 'refs/heads/main', targetCommit: '0' };
     delete ref[key];
     expect(RefsSchema.safeParse({ branches: [ref] }).success).toBe(false);
+  });
+});
+
+describe('account names', () => {
+  it('are read from the key of their kind, and required', () => {
+    expect(OrganizationNameSchema.parse({ name: 'Qwen', fullname: 'Qwen Team' })).toBe('Qwen');
+    expect(UserNameSchema.parse({ user: 'example-user', fullname: 'Example' })).toBe(
+      'example-user',
+    );
+    expect(OrganizationNameSchema.safeParse({ user: 'a' }).success).toBe(false);
+    expect(UserNameSchema.safeParse({ name: 'a' }).success).toBe(false);
   });
 });
 

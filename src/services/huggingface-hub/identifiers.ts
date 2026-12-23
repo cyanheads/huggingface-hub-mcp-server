@@ -3,6 +3,7 @@
  * @module services/huggingface-hub/identifiers
  */
 
+import { plainValue } from './plain-text.js';
 import type { RepoRef, RepoType } from './types.js';
 
 /** A parsed identifier, or why it was refused. */
@@ -16,9 +17,12 @@ const MAX_QUOTED_CHARS = 120;
 
 const REPO_ID_PART = /^\w(?:[\w.-]{0,94}\w)?$/;
 /** The scheme may be missing, as in an address copied from a browser: no host here is a namespace on the Hub. */
-const HUB_URL = /^(?:https:\/\/)?(?:(?:www\.)?huggingface\.co|hf\.co)(?:\/|$)/i;
+const HUB_URL = /^(?:https?:\/\/)?(?:(?:www\.)?huggingface\.co|hf\.co)(?:\/|$)/i;
 const HF_URI = /^hf:\/\//i;
 const ANY_SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i;
+/** Where a paper has a page: arxiv.org, and the Hub under the same ID. The scheme may be missing here too. */
+const PAPER_URL =
+  /^(?:https?:\/\/)?(?:(?:[\w-]+\.)?arxiv\.org\/(?:abs|pdf|html)|(?:(?:www\.)?huggingface\.co|hf\.co)\/papers)\//i;
 
 const TYPE_BY_PREFIX: ReadonlyMap<string, RepoType> = new Map([
   ['models', 'model'],
@@ -60,18 +64,22 @@ function isRepoId(id: string): boolean {
   );
 }
 
+/** Whether `text` can name a user or an organization: it has the form of an ID's first part. */
+export const isNamespace = (text: string): boolean => !text.includes('/') && isRepoId(text);
+
 /**
- * Reads a repository ID written as `name` (models and datasets only), `namespace/name`, either form under a `models/`, `datasets/`, or `spaces/` prefix, or a huggingface.co or hf.co address with or without `https://`, or an `hf://` one.
+ * Reads a repository ID written as `name` (models and datasets only), `namespace/name`, either form under a `models/`, `datasets/`, or `spaces/` prefix, or a huggingface.co or hf.co address with or without `https://`, or an `hf://` one. Any of them can be in quotes and have typographic dashes, which no ID holds. A refusal repeats the input as it was written.
  */
 export function parseRepoId(repoType: RepoType, input: string): Parsed {
-  const text = input.trim();
-  if (text.length > MAX_REPO_ID_CHARS) {
+  const written = input.trim();
+  if (written.length > MAX_REPO_ID_CHARS) {
     return refuse(`A repository ID has at most ${MAX_REPO_ID_CHARS} characters.`);
   }
 
+  const text = plainValue(written);
   const address = HUB_URL.exec(text) ?? HF_URI.exec(text);
   if (!address && ANY_SCHEME.test(text)) {
-    return refuse(`${quote(text)} is not an address on huggingface.co.`);
+    return refuse(`${quote(written)} is not an address on huggingface.co.`);
   }
   const location = address
     ? text
@@ -91,24 +99,26 @@ export function parseRepoId(repoType: RepoType, input: string): Parsed {
   const idLength = parts.length > 2 && REPO_PAGES.has(parts[1] ?? '') ? 1 : 2;
   const id = parts.slice(0, idLength).join('/');
   if (!isRepoId(id)) {
-    return refuse(`${quote(text)} is not a Hub repository ID in the form namespace/name.`);
+    return refuse(`${quote(written)} is not a Hub repository ID in the form namespace/name.`);
   }
   const first = parts[0] ?? '';
   const isSpaceRoute = (statedType ?? repoType) === 'space' && id === SPACE_QUOTA_ROUTE;
   if (HUB_ROUTES.has(first) || isSpaceRoute) {
     const route = isSpaceRoute ? id : first;
-    return refuse(`${quote(text)} names no repository: ${route} is an address of the Hub itself.`);
+    return refuse(
+      `${quote(written)} names no repository: ${route} is an address of the Hub itself.`,
+    );
   }
   if (statedType && statedType !== repoType) {
-    return refuse(`${quote(text)} names a ${statedType}, not a ${repoType}.`);
+    return refuse(`${quote(written)} names a ${statedType}, not a ${repoType}.`);
   }
   // Models and datasets have legacy one-part IDs. Under `/api/spaces/` one word is never a Space, and some are routes with a quota of their own.
   if (repoType === 'space' && !id.includes('/')) {
-    return refuse(`${quote(text)} names no repository: a Space ID is always namespace/name.`);
+    return refuse(`${quote(written)} names no repository: a Space ID is always namespace/name.`);
   }
   if (parts.length > idLength) {
     return refuse(
-      `${quote(text)} continues past the repository ${id}. Pass ${id} alone, and give a revision or path in its own input.`,
+      `${quote(written)} continues past the repository ${id}. Pass ${id} alone, and give a revision or path in its own input.`,
     );
   }
   return { ok: true, value: id };
@@ -148,11 +158,11 @@ export function parsePath(input: string): Parsed {
   return { ok: true, value: path };
 }
 
-/** Reads a post-2007 arXiv ID, without its `arXiv:` prefix, arxiv.org address, or version suffix. */
+/** Reads a post-2007 arXiv ID, without its `arXiv:` prefix, the address of its page on arxiv.org or the Hub, or its version suffix. */
 export function parseArxivId(input: string): Parsed {
   const id = input
     .trim()
-    .replace(/^https?:\/\/(?:[\w-]+\.)?arxiv\.org\/(?:abs|pdf|html)\//i, '')
+    .replace(PAPER_URL, '')
     .replace(/[?#].*$/s, '')
     .replace(/^arxiv:\s*/i, '')
     .replace(/\.pdf$/i, '')

@@ -144,12 +144,23 @@ describe('repository', () => {
     ],
     [{ repo_type: 'dataset', repo_id: 'huggingface.co/datasets/example-org/example-data' }],
     [{ repo_type: 'dataset', repo_id: 'hf://datasets/example-org/example-data' }],
+    [{ repo_type: 'dataset', repo_id: '\u201cexample\u2011org/example\u2013data\u201d' }],
   ])('takes another spelling of the address: %j', async (args) => {
     hub.answer(PATH, json(recordedRefs));
     const { data } = await callList(listRefs, args);
     expect(data).toMatchObject(ARGS);
     expect(data).not.toHaveProperty('requested_id');
   });
+
+  it.each(['https://huggingface.co/old-gpt', '\u201cold\u2011gpt\u201d'])(
+    'gives the ID it read in %j, not the text, as requested_id',
+    async (repo_id) => {
+      hub.answer('/api/models/old-gpt/refs', movedTo('/api/models/openai-community/gpt2/refs'));
+      hub.answer('/api/models/openai-community/gpt2/refs', json(recordedRefs));
+      const { data } = await callList(listRefs, { repo_type: 'model', repo_id });
+      expect(data).toMatchObject({ repo_id: 'openai-community/gpt2', requested_id: 'old-gpt' });
+    },
+  );
 
   it.each([
     ['model', 'gpt2', 'openai-community/gpt2'],
@@ -280,6 +291,7 @@ describe('name_contains', () => {
     ['every word, in any order', '05 release', ['release/2024-05']],
     ['words on two lines', 'release\n2024', ['release/2024-05']],
     ['the name of a conversion', 'parquet', ['parquet']],
+    ['a pasted dash and quotes', '\u201crelease\u201d 2024\u201105', ['release/2024-05']],
     [
       'everything when it is blank',
       ' ',
@@ -423,6 +435,18 @@ describe('cursor', () => {
     });
     expect(namesOf(data)).toEqual(['step-25', 'step-26']);
     expect(data.next_cursor).toBeDefined();
+  });
+
+  it('is good for the same call with pasted dashes and quotes', async () => {
+    const cursor = await firstPage();
+    const { data } = await callList(listRefs, {
+      repo_type: 'dataset',
+      repo_id: '\u201cexample\u2011org/example\u2011data\u201d',
+      name_contains: '\u201cstep\u201d',
+      limit: 1,
+      cursor,
+    });
+    expect(namesOf(data)).toEqual(['step-25']);
   });
 
   it.each([

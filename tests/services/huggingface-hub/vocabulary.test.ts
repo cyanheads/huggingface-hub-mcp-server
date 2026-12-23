@@ -310,11 +310,45 @@ describe('matching a filter value', () => {
       });
     });
 
+    it('names none for a label only one code has', async () => {
+      expect(await resolve('model', 'language', 'Norwegian')).toMatchObject({
+        otherCodes: [],
+        value: 'no',
+      });
+    });
+
+    /** Names of different languages, or of two codes of one, that only an accent tells apart, in an order that puts the wrong one first. */
+    const accented = () =>
+      list(
+        'language',
+        ['guq', 'Aché'],
+        ['yif', 'Ache'],
+        ['vro', 'Võro'],
+        ['vor', 'Voro'],
+        ['bfa', 'Bari'],
+        ['mot', 'Barí'],
+        ['tay', 'Atayal'],
+        ['tyz', 'Tày'],
+        ['mi', 'Māori'],
+        ['mri', 'Maori'],
+      );
+
     it.each([
-      ['a label only one code has', 'Norwegian', 'no'],
-      ['a code itself, the longer one included', 'deu', 'deu'],
-    ])('names none for %s', async (_case, text, value) => {
-      expect(await resolve('model', 'language', text)).toMatchObject({ otherCodes: [], value });
+      ['ache', 'yif'],
+      ['aché', 'guq'],
+      ['voro', 'vor'],
+      ['VÕRO', 'vro'],
+      ['barí', 'mot'],
+      ['bari', 'bfa'],
+      ['tày', 'tyz'],
+      ['maori', 'mri'],
+      ['Māori', 'mi'],
+    ])('tells names apart by their accents: %j is %s', async (text, value) => {
+      expect(await resolve('model', 'language', text, accented())).toMatchObject({
+        otherCodes: [],
+        status: 'listed',
+        value,
+      });
     });
 
     it('names none for a kind other than language', async () => {
@@ -326,7 +360,144 @@ describe('matching a filter value', () => {
     });
   });
 
-  describe('step 5: anything else is sent as written', () => {
+  describe('step 5: the word "license" is dropped from a license', () => {
+    it.each<[VocabularyRepoType, string, string]>([
+      ['model', 'MIT License', 'mit'],
+      ['model', 'Apache License 2.0', 'apache-2.0'],
+      ['dataset', 'license:mit license', 'mit'],
+    ])('%s license: %j is %j', async (repoType, text, value) => {
+      expect(await resolve(repoType, 'license', text)).toMatchObject({ status: 'listed', value });
+    });
+
+    it('keeps the word in a listed value that has it, and in every other list', async () => {
+      const licenses = list('license', ['license:if', 'if'], ['license:if-license', 'if-license']);
+      expect(await resolve('model', 'license', 'IF License', licenses)).toMatchObject({
+        status: 'listed',
+        value: 'if-license',
+      });
+      expect(await resolve('model', 'library', 'gguf license')).toMatchObject({
+        status: 'unlisted',
+        value: 'gguf license',
+      });
+    });
+  });
+
+  describe('step 6: all of these again, with plain dashes and without quotes around the value', () => {
+    it.each<[VocabularyRepoType, VocabularyKind, string, string]>([
+      ['model', 'license', 'apache\u20112.0', 'apache-2.0'],
+      ['model', 'license', 'Apache\u20132.0', 'apache-2.0'],
+      ['model', 'license', '\u201cMIT License\u201d', 'mit'],
+      ['model', 'license', '"mit"', 'mit'],
+      ['model', 'license', '\u201clicense:apache\u20112.0\u201d', 'apache-2.0'],
+      ['model', 'license', 'license: \u201cmit\u201d', 'mit'],
+      ['model', 'task', 'text\u2013to\u2013speech', 'text-to-speech'],
+      ['model', 'library', '\u00abSentence\u2011Transformers\u00bb', 'sentence-transformers'],
+      ['model', 'language', "'ja'", 'ja'],
+      ['model', 'language', '\u201cjapanese\u201d', 'ja'],
+      ['dataset', 'modality', 'Time\u2011series', 'timeseries'],
+      ['dataset', 'format', '"agent\u2011traces"', 'agent-traces'],
+    ])('%s %s: %j is %j', async (repoType, kind, text, value) => {
+      expect(await resolve(repoType, kind, text)).toMatchObject({
+        input: text,
+        status: 'listed',
+        suggestions: [],
+        value,
+      });
+    });
+
+    it('comes after the value as written, which a list can hold', async () => {
+      const reply = list('library', ['a-b', 'X'], ['a\u2013b', 'Y'], ['c', 'D'], ['e', '"D"']);
+      expect(await resolve('model', 'library', 'a\u2013b', reply)).toMatchObject({
+        value: 'a\u2013b',
+      });
+      hub.on(PATHS.model, list('library', ['c', 'D'], ['e', '"D"']));
+      expect(await store().resolve('model', 'library', '"D"', never)).toMatchObject({ value: 'e' });
+    });
+  });
+
+  describe('step 7: a language name without its accents, and with any apostrophe', () => {
+    it.each([
+      ['Norwegian Bokmal', 'nb'],
+      ['\u201cnorwegian\u2013bokmal\u201d', 'nb'],
+      ['Norwegian Bokma\u030al', 'nb'],
+      ['Norw\u00e9gian', 'no'],
+    ])('%j is %s', async (text, value) => {
+      expect(await resolve('model', 'language', text)).toMatchObject({ status: 'listed', value });
+    });
+
+    it.each([
+      ['K\u2019iche\u2019', 'quc'],
+      ["K'iche'", 'quc'],
+      ["gwich'in", 'gwi'],
+      ["N'Ko", 'nqo'],
+      ['\u201cN\u02bcKo\u201d', 'nqo'],
+    ])('%j is %s, whichever apostrophe the Hub writes', async (text, value) => {
+      const reply = list(
+        'language',
+        ['quc', "K'iche'"],
+        ['gwi', 'Gwich\u02bcin'],
+        ['nqo', 'N\u2019Ko'],
+      );
+      expect(await resolve('model', 'language', text, reply)).toMatchObject({
+        status: 'listed',
+        value,
+      });
+    });
+
+    it('names the other codes of the label', async () => {
+      const reply = list(
+        'language',
+        ['nob', 'Norwegian Bokm\u00e5l'],
+        ['nb', 'Norwegian Bokm\u00e5l'],
+      );
+      expect(await resolve('model', 'language', 'Norwegian Bokmal', reply)).toMatchObject({
+        otherCodes: ['nob'],
+        value: 'nb',
+      });
+    });
+
+    it('leaves a name open that fits two languages, and suggests both before any other', async () => {
+      const reply = list(
+        'language',
+        ['bch', 'Bariai'],
+        ['gby', 'Gbari'],
+        ['bfa', 'Bari'],
+        ['mot', 'Bar\u00ed'],
+      );
+      expect(await resolve('model', 'language', 'B\u00e0ri', reply)).toMatchObject({
+        otherCodes: [],
+        status: 'unlisted',
+        suggestions: ['bfa', 'mot', 'bch'],
+        value: 'B\u00e0ri',
+      });
+    });
+
+    it('is for languages alone', async () => {
+      const reply = list('library', ['x', 'Caf\u00e9']);
+      expect(await resolve('model', 'library', 'cafe', reply)).toMatchObject({
+        status: 'unlisted',
+        value: 'cafe',
+      });
+    });
+  });
+
+  describe('step 8: anything else is sent in that plain form', () => {
+    it.each<[VocabularyRepoType, VocabularyKind, string, string]>([
+      ['model', 'license', '\u201cmy\u2011licence\u201d', 'my-licence'],
+      ['dataset', 'task', '\u2018image\u2013matching\u2019', 'image-matching'],
+      ['model', 'library', 'the "best" library', 'the "best" library'],
+      ['model', 'language', 'Fran\u00e7ais', 'Fran\u00e7ais'],
+      ['model', 'license', '\u2013', '\u2013'],
+      ['model', 'license', '\u201c\u201d', '\u201c\u201d'],
+    ])('%s %s: %j is sent as %j', async (repoType, kind, text, value) => {
+      expect(await resolve(repoType, kind, text)).toMatchObject({
+        input: text,
+        status: 'unlisted',
+        suggestions: [],
+        value,
+      });
+    });
+
     it.each<[VocabularyRepoType, VocabularyKind, string]>([
       ['model', 'library', 'Model Optimizer'],
       ['model', 'license', 'CC-BY-4.0-Modified'],
@@ -359,12 +530,111 @@ describe('matching a filter value', () => {
       ['a letter outside ASCII in the label', 'model', 'language', 'BOKMÅL', ['nb']],
       ['none when one word is missing', 'model', 'task', 'text editing', []],
       ['none for punctuation alone', 'model', 'task', '-', []],
+      ['none for quotes alone', 'model', 'task', '\u201c\u201d', []],
+      ['a word without its accent', 'model', 'language', 'Bokmal', ['nb']],
+      ['a word in quotes', 'model', 'library', '"sentence" former', ['sentence-transformers']],
     ])('suggests %s', async (_case, repoType, kind, text, suggestions) => {
       expect(await resolve(repoType, kind, text)).toMatchObject({
         status: 'unlisted',
         suggestions,
         value: text,
       });
+    });
+
+    it.each([
+      ['zh-CN', ['zh']],
+      ['zh_Hant_TW', ['zh']],
+      ['ZH\u2011cn', ['zh']],
+      ['\u201cde-AT\u201d', ['de']],
+      ['deu-AT', ['deu']],
+      ['pt-BR', []],
+      ['zh CN', []],
+      ['zhCN', []],
+    ])('suggests the code a regional form starts with: %j has %j', async (text, suggestions) => {
+      expect(await resolve('model', 'language', text)).toMatchObject({
+        status: 'unlisted',
+        suggestions,
+      });
+    });
+
+    it('suggests that code first, once, and three values at most', async () => {
+      const reply = list(
+        'language',
+        ['a', 'Old Persian One'],
+        ['b', 'Old Persian Two'],
+        ['c', 'Old Persian Three'],
+        ['old', 'Old Persian Four'],
+      );
+      expect(await resolve('model', 'language', 'old-persian', reply)).toMatchObject({
+        suggestions: ['old', 'a', 'b'],
+      });
+    });
+
+    it('suggests no such code outside languages', async () => {
+      const reply = list('license', ['license:gpl', 'gpl']);
+      expect(await resolve('model', 'license', 'gpl-9', reply)).toMatchObject({
+        status: 'unlisted',
+        suggestions: [],
+      });
+    });
+  });
+
+  describe('a language given as a listed code', () => {
+    const codes = () =>
+      list(
+        'language',
+        ['zho', 'Chinese'],
+        ['zh', 'Chinese'],
+        ['cmn', 'Mandarin Chinese'],
+        ['jp', 'jp'],
+        ['ger', 'ger'],
+        ['lao', 'Lao'],
+        ['lo', 'Lao'],
+        ['aaa', 'Xyz'],
+        ['aab', 'Xyz'],
+        ['xy', 'Xyz'],
+        ['code', 'code'],
+        ['scandinavia', 'scandinavia'],
+      );
+
+    it.each<[string, string, string[], 'named' | 'nameless']>([
+      ['zh', 'zh', ['zho'], 'named'],
+      ['zho', 'zho', ['zh'], 'named'],
+      ['ZHO', 'zho', ['zh'], 'named'],
+      ['language:zho', 'zho', ['zh'], 'named'],
+      ['\u201czho\u201d', 'zho', ['zh'], 'named'],
+      ['lao', 'lao', ['lo'], 'named'],
+      ['aab', 'aab', ['aaa', 'xy'], 'named'],
+      ['cmn', 'cmn', [], 'named'],
+      ['jp', 'jp', [], 'nameless'],
+      ['JP', 'jp', [], 'nameless'],
+      ['ger', 'ger', [], 'nameless'],
+      // Words that are their own names, though they stand among the codes.
+      ['code', 'code', [], 'named'],
+      ['scandinavia', 'scandinavia', [], 'named'],
+    ])('%j is %s, beside %j, and is %s', async (text, value, otherCodes, givenCode) => {
+      expect(await resolve('model', 'language', text, codes())).toMatchObject({
+        givenCode,
+        otherCodes,
+        status: 'listed',
+        value,
+      });
+    });
+
+    it.each(['Chinese', 'chinese', 'Lao', 'Mandarin\u2011Chinese'])(
+      'is not what a name is: %j',
+      async (text) => {
+        const resolved = await resolve('model', 'language', text, codes());
+        expect(resolved.status).toBe('listed');
+        expect(resolved.givenCode).toBeUndefined();
+      },
+    );
+
+    it('is said of no other kind', async () => {
+      const reply = list('library', ['mlx', 'mlx'], ['a', 'Same'], ['b', 'Same']);
+      const resolved = await resolve('model', 'library', 'mlx', reply);
+      expect(resolved).toMatchObject({ otherCodes: [], status: 'listed', value: 'mlx' });
+      expect(resolved.givenCode).toBeUndefined();
     });
   });
 
@@ -446,6 +716,17 @@ describe('a list that cannot be loaded', () => {
       });
     },
   );
+
+  it('gives an unchecked value in its plain form, the one a list could have confirmed', async () => {
+    hub.on(PATHS.model, new Response('', { status: 401 }));
+    expect(
+      await store().resolve('model', 'license', '\u201cApache\u20112.0\u201d', never),
+    ).toMatchObject({
+      input: '\u201cApache\u20112.0\u201d',
+      status: 'unchecked',
+      value: 'Apache-2.0',
+    });
+  });
 
   it('drops the prefix of an unchecked value, since the search adds it back', async () => {
     hub.on(PATHS.model, new Response('', { status: 401 }));

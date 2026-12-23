@@ -35,7 +35,7 @@ const RECOVERY = {
   unsupported_kind:
     'Call hfhub_lookup_vocabulary with repo_type dataset, or choose task, library, license, language, or other for models.',
   vocabulary_unavailable:
-    'Call hfhub_lookup_vocabulary again in a minute, or search with your best value: hfhub_search_models and hfhub_search_datasets send unlisted values as written.',
+    'Call hfhub_lookup_vocabulary again in a minute, or search with your best value: hfhub_search_models and hfhub_search_datasets also send a value they cannot check.',
   invalid_cursor:
     'Repeat hfhub_lookup_vocabulary with the same arguments that returned this cursor, or omit cursor to start from the first page.',
   rate_limited:
@@ -292,6 +292,7 @@ describe('name_contains', () => {
     ['any case', 'JAPANESE', ['ja', 'jpn']],
     ['every word', 'norwegian bokm', ['nb']],
     ['text without its accents', 'maori', ['mi']],
+    ['a pasted dash and quotes', '\u201cnorwegian\u201d bokm\u00e5l', ['nb']],
   ])('matches %s', async (_case, words, values) => {
     hub.answerTagLists('model', modelLists);
     const { data } = await callList(lookupVocabulary, {
@@ -302,6 +303,41 @@ describe('name_contains', () => {
     expect(data.entries.map(({ value }) => value)).toEqual(values);
     expect(data.totalCount).toBe(values.length);
     expect(data).not.toHaveProperty('notice');
+  });
+
+  /** Languages whose names hold an apostrophe, in each of the characters the Hub writes one with. */
+  const APOSTROPHES = [
+    { id: 'quc', label: "K'iche'" },
+    { id: 'mtk', label: "Mbe'" },
+    { id: 'myx', label: 'Mbere' },
+    { id: 'gwi', label: 'Gwichʼin' },
+    { id: 'nqo', label: 'N’Ko' },
+    { id: 'nka', label: 'Nkoya' },
+  ];
+
+  it.each([
+    ['a name to its last apostrophe', "Mbe'", ['mtk']],
+    ['an apostrophe alone', "'", ['quc', 'mtk', 'gwi', 'nqo']],
+    ['any apostrophe for any other', 'n\u2019ko', ['nqo']],
+  ])('looks for %s as it is written', async (_case, words, values) => {
+    hub.answerTagLists('model', { language: APOSTROPHES });
+    const { data } = await callList(lookupVocabulary, {
+      repo_type: 'model',
+      kind: 'language',
+      name_contains: words,
+    });
+    expect(data.entries.map(({ value }) => value)).toEqual(values);
+  });
+
+  it('says that nothing matched quotes alone, and does not list everything', async () => {
+    hub.answerTagLists('model', modelLists);
+    const { data } = await callList(lookupVocabulary, {
+      repo_type: 'model',
+      kind: 'license',
+      name_contains: '\u201c\u201d',
+    });
+    expect(data).toMatchObject({ entries: [], totalCount: 0 });
+    expect(data.notice).toMatch(/^No license contains "''"\. /);
   });
 
   it.each([
@@ -456,6 +492,17 @@ describe('cursor', () => {
     });
     expect(data.entries.map(({ value }) => value)).toEqual(['x25', 'x26']);
     expect(data.next_cursor).toBeDefined();
+  });
+
+  it('is good for the same words with pasted quotes', async () => {
+    const cursor = await firstPage();
+    const { data } = await callList(lookupVocabulary, {
+      ...ARGS,
+      name_contains: '\u201cx\u201d',
+      limit: 1,
+      cursor,
+    });
+    expect(data.entries.map(({ value }) => value)).toEqual(['x25']);
   });
 
   it.each([

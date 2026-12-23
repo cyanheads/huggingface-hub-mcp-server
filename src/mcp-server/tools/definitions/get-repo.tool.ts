@@ -1,5 +1,5 @@
 /**
- * @fileoverview hfhub_get_repo: one repository's record, with the Hub's security scan on request.
+ * @fileoverview hfhub_get_repo: one repository's record, with the Hub's security scan and benchmark scores on request.
  * @module mcp-server/tools/definitions/get-repo.tool
  */
 
@@ -8,8 +8,18 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import { getHubService } from '@/services/huggingface-hub/hub-service.js';
 import { parseRepoId } from '@/services/huggingface-hub/identifiers.js';
-import type { RepoRef, SecurityScan } from '@/services/huggingface-hub/types.js';
+import { isGated } from '@/services/huggingface-hub/normalize.js';
+import { plainValue } from '@/services/huggingface-hub/plain-text.js';
+import type { RepoRef } from '@/services/huggingface-hub/types.js';
+import { countLimit } from '../count-limit.js';
+import {
+  evaluationOutput,
+  evaluationResultLines,
+  leaderboardLines,
+  readEvaluation,
+} from '../evaluation.js';
 import { joinNotices } from '../notices.js';
+import { readOptional } from '../optional-read.js';
 import {
   activityFields,
   bytes,
@@ -23,7 +33,9 @@ import {
 import {
   activityOutput,
   downloadOutput,
+  MAX_CHARS,
   optionalFlag,
+  optionalText,
   repoIdInput,
   repoOutput,
   repoTypeInput,
@@ -38,13 +50,22 @@ function group(title: string, ...lines: readonly string[]): string | undefined {
 export const getRepo = tool('hfhub_get_repo', {
   title: 'Get Hub repository',
   description:
-    "Read one public model, dataset, or Space on the Hugging Face Hub: declared license and its link, current commit, size, likes, papers, and every tag. Models and datasets add gating, downloads, and languages. Models also add task, library, parameter counts, base models, training datasets, and counts of derived models. Datasets also add tasks, row-count bucket, modalities, and formats. Spaces add SDK and version, entry file, hardware, running state, app URL, and linked models and datasets. Set security_scan to true to include files the Hub's malware and pickle scanners flagged. An old or re-cased ID resolves to the current one. Read the README with hfhub_read_card, a license or configuration file with hfhub_read_file, and list files with hfhub_list_files.",
+    "Read one public model, dataset, or Space on the Hugging Face Hub: declared license and its link, current commit, size, likes, papers, and every tag. Models and datasets add gating, downloads, and languages. Models also add task, library, parameter counts, base models, a newer version the author names, training datasets, counts of derived models, and the hosted APIs that serve the model. Datasets also add tasks, row-count bucket, modalities, and formats. Spaces add SDK and version, entry file, hardware, running state, app URL, and linked models and datasets. Set security_scan to true to include files the Hub's malware and pickle scanners flagged, and evaluation_results to true for the benchmark scores of a model or the leaderboard of a benchmark dataset. An old or re-cased ID resolves to the current one. Read the README with hfhub_read_card, a license or configuration file with hfhub_read_file, and list files with hfhub_list_files.",
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     repo_type: repoTypeInput,
     repo_id: repoIdInput,
     security_scan: optionalFlag(z.boolean().default(false)).describe(
       "Also read the Hub's malware and pickle scan of the current commit. Takes about a second more, so ask for it only when it matters.",
+    ),
+    evaluation_results: optionalFlag(z.boolean().default(false)).describe(
+      'Also read benchmark scores: the results of a model, or the leaderboard of a benchmark dataset. Spaces have none.',
+    ),
+    evaluation_limit: countLimit(undefined, 25).describe(
+      'Results or leaderboard rows to return. total_count says how many there are.',
+    ),
+    leaderboard_task: optionalText(MAX_CHARS.filterValue, plainValue).describe(
+      "Datasets only: the task whose leaderboard to read, exactly as the dataset's eval.yaml or a model's evaluation_results give it. Works without evaluation_results. Omit to let the Hub choose the task.",
     ),
   }),
   output: z.object({
@@ -89,7 +110,7 @@ export const getRepo = tool('hfhub_get_repo', {
       .number()
       .optional()
       .describe(
-        'Parameters of the model, read from safetensors or GGUF file headers. Low when the repository holds part of the weights.',
+        'Parameters of the model, read from safetensors file headers. Absent for repositories without such files, GGUF ones included, and low when the repository holds part of the weights.',
       ),
     parameters_by_dtype: z
       .array(
@@ -110,15 +131,24 @@ export const getRepo = tool('hfhub_get_repo', {
       .object({
         architecture: z.string().optional().describe('Model architecture, such as llama.'),
         context_length: z.number().optional().describe('Context length in tokens.'),
+        file_parameter_count: z.number().optional().describe('Parameters in that one file.'),
       })
       .optional()
-      .describe('What a GGUF file of the model states about it.'),
+      .describe(
+        'What one GGUF file of the repository states. The Hub picks the file, which can be an adapter or an image projector instead of the model, so check a small count or an architecture such as clip against the file sizes in hfhub_list_files.',
+      ),
     base_model_relation: z.string().optional().describe('How the model derives from base_models.'),
     base_models: z
       .array(z.string())
       .optional()
       .describe(
         'IDs of the models this model derives from, as the Hub links them. When unlisted_card_keys names base_model, the card declares more.',
+      ),
+    newer_version: z
+      .string()
+      .optional()
+      .describe(
+        'ID of the model the author names as a newer version of this one. Shown as declared, so it may no longer exist and may itself have a newer version.',
       ),
     training_datasets: z
       .array(z.string())
@@ -136,6 +166,40 @@ export const getRepo = tool('hfhub_get_repo', {
       .optional()
       .describe(
         'Models on the Hub that derive from this one. List them with hfhub_search_models and base_model.',
+      ),
+    inference_providers: z
+      .array(
+        z
+          .object({
+            provider: z
+              .string()
+              .describe(
+                'Name of the provider, as inference_provider of hfhub_search_models takes it.',
+              ),
+            provider_model_id: z
+              .string()
+              .optional()
+              .describe(
+                "The provider's own name for the model, or for the endpoint that loads an adapter. Not a Hub ID.",
+              ),
+            task: z
+              .string()
+              .optional()
+              .describe('Task the provider serves it for, such as conversational.'),
+            status: z
+              .string()
+              .optional()
+              .describe("live, or error when the Hub's last check of the provider failed."),
+            adapter: z
+              .string()
+              .optional()
+              .describe('Kind of adapter the model is, such as lora. Absent for a full model.'),
+          })
+          .describe('One provider.'),
+      )
+      .optional()
+      .describe(
+        'Hosted APIs the Hub lists for the model. Empty when it lists none, which says nothing about running the model yourself, and absent when the Hub does not say. The list can change without a new commit.',
       ),
     tasks: z.array(z.string()).optional().describe('Task categories of the dataset.'),
     subtasks: z.array(z.string()).optional().describe('Finer tasks of the dataset.'),
@@ -196,15 +260,21 @@ export const getRepo = tool('hfhub_get_repo', {
       })
       .optional()
       .describe('Present when security_scan was true and the scan could be read.'),
+    ...evaluationOutput,
   }),
   enrichment: {
+    truncated: z
+      .boolean()
+      .optional()
+      .describe('True when evaluation_limit left scores out. Absent otherwise.'),
     notice: z
       .string()
       .optional()
       .describe(
-        'What a missing or custom license or a gated repository means for the next step, or that the scan could not be read.',
+        'What a missing or custom license, a gated repository, or a newer version means for the next step, how far scores can be relied on, which of them are not shown and why, or that a part you asked for could not be read.',
       ),
   },
+  enrichmentTrailer: { truncated: { label: 'Truncated' } },
   errors: [
     {
       reason: 'invalid_repo_id',
@@ -246,18 +316,13 @@ export const getRepo = tool('hfhub_get_repo', {
 
     const service = getHubService();
     const repo: RepoRef = { type: input.repo_type, id: id.value };
-    /** Undefined when the scan failed, which the notice reports. A cancelled call is not a failed scan. */
-    const readScan = async (): Promise<SecurityScan | undefined> => {
-      try {
-        return await service.getSecurityScan(repo, ctx);
-      } catch (error) {
-        if (ctx.signal.aborted) throw error;
-        return;
-      }
-    };
-    const [record, scan] = await Promise.all([
-      service.getRepo(repo, ctx),
-      input.security_scan ? readScan() : undefined,
+    const recordRead = service.getRepo(repo, ctx);
+    const [record, scan, evaluation] = await Promise.all([
+      recordRead,
+      input.security_scan
+        ? readOptional(() => service.getSecurityScan(repo, ctx), ctx.signal)
+        : undefined,
+      readEvaluation(input, repo, recordRead, ctx),
     ]);
 
     const notice = joinNotices(
@@ -265,16 +330,20 @@ export const getRepo = tool('hfhub_get_repo', {
         'The author declared no license. The README may state terms in prose: read it with hfhub_read_card.',
       record.licenses.includes('other') &&
         `The license is "other": the terms are the author's own. See license_name and license_link, and read a license file in this repository with hfhub_read_file.`,
-      record.gated !== undefined &&
-        record.gated !== 'no' &&
+      isGated(record.gated) &&
         'This repository is gated. Its metadata, README, and file list are readable here; its other files and its branches and tags are not, and need approval on huggingface.co.',
       input.security_scan &&
         scan === undefined &&
         'The security scan could not be read. Call hfhub_get_repo again to retry.',
+      evaluation.notice,
+      // Last, because the fragments before it speak of this repository and this one names another.
+      record.newer_version !== undefined &&
+        `The author names ${escapeMarkdownInline(record.newer_version)} as a newer version of this model. To see whether another follows it, call hfhub_get_repo with that ID.`,
     );
     if (notice) ctx.enrich.notice(notice);
+    if (evaluation.isCut) ctx.enrich({ truncated: true });
 
-    return { ...record, ...(scan && { security_scan: scan }) };
+    return { ...record, ...(scan && { security_scan: scan }), ...evaluation.fields };
   },
 
   format: (result) => [
@@ -314,6 +383,7 @@ export const getRepo = tool('hfhub_get_repo', {
               ({ count, dtype }) => `${dtype} ${count}`,
             ),
             'Safetensors size': bytes(result.safetensors_bytes),
+            'Parameters in one GGUF file': result.gguf?.file_parameter_count,
             Rows: code(result.size_category),
             'Main branch size': bytes(result.main_branch_bytes),
             'Stored across all revisions': bytes(result.stored_bytes_all_revisions),
@@ -341,6 +411,7 @@ export const getRepo = tool('hfhub_get_repo', {
           fieldLine({
             'Base model relation': result.base_model_relation,
             'Base models': result.base_models,
+            'Newer version': result.newer_version,
             'Training datasets': result.training_datasets,
             'Derived models': result.derived_model_counts?.map(
               ({ count, relation }) => `${relation} ${count}`,
@@ -354,6 +425,21 @@ export const getRepo = tool('hfhub_get_repo', {
             DOIs: result.dois,
           }),
         ),
+        result.inference_providers &&
+          group(
+            'Inference providers',
+            fieldLine({ Providers: result.inference_providers.length }),
+            ...result.inference_providers.map(
+              (entry) =>
+                `- ${fieldLine({
+                  Provider: entry.provider,
+                  Status: entry.status,
+                  Task: entry.task,
+                  'Provider model ID': entry.provider_model_id,
+                  Adapter: entry.adapter,
+                })}`,
+            ),
+          ),
         group(
           'Tags',
           fieldLine({ Tags: result.tags }),
@@ -370,6 +456,9 @@ export const getRepo = tool('hfhub_get_repo', {
               ({ level, path }) => `- ${fieldLine({ Path: path, Level: level })}`,
             ),
           ),
+        result.evaluation_results &&
+          group('Evaluation results', ...evaluationResultLines(result.evaluation_results)),
+        result.leaderboard && group('Leaderboard', ...leaderboardLines(result.leaderboard)),
       ),
     },
   ],

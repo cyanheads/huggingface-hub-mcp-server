@@ -68,6 +68,14 @@ const FILE: HubRequest = {
 };
 const FILE_PATH = '/example-org/example-model/raw/v2/LICENSE';
 
+const ACCOUNT: HubRequest = {
+  account: 'example-user',
+  operation: 'account lookup',
+  quota: 'api',
+  segments: ['api', 'users', 'example-user', 'overview'],
+};
+const ACCOUNT_PATH = '/api/users/example-user/overview';
+
 const withCursor = (req: HubRequest): HubRequest => ({
   ...req,
   query: [...(req.query ?? []), ['cursor', 'abc']],
@@ -523,6 +531,14 @@ describe('status classification', () => {
       reason: 'invalid_cursor',
     },
     {
+      name: '400 on a search by an unknown inference provider, as recorded',
+      req: { ...SEARCH, query: [['inference_provider', 'zzz']] },
+      path: SEARCH_PATH,
+      from: () => recorded('unknownProvider'),
+      code: ValidationError,
+      reason: 'unknown_inference_provider',
+    },
+    {
       name: '400 on a tree with a cursor, as recorded',
       req: withCursor(TREE),
       path: TREE_PATH,
@@ -554,6 +570,22 @@ describe('status classification', () => {
       code: NotFound,
       reason: 'path_not_found',
     },
+    {
+      name: '404 without a code on an organization, as recorded',
+      req: ACCOUNT,
+      path: ACCOUNT_PATH,
+      from: () => recorded('organizationNotFound'),
+      code: NotFound,
+      reason: 'account_not_found',
+    },
+    {
+      name: '404 without a code on a user, as recorded',
+      req: ACCOUNT,
+      path: ACCOUNT_PATH,
+      from: () => recorded('userNotFound'),
+      code: NotFound,
+      reason: 'account_not_found',
+    },
   ];
 
   it.each(rows)('$name is $reason', async ({ req, path, from, code, reason }) => {
@@ -574,6 +606,111 @@ describe('status classification', () => {
     expect(error.data?.reason).toBeUndefined();
     expect(error.message).not.toContain('mainSize');
     expect(hub.requests).toHaveLength(1);
+  });
+
+  describe('a 400 on a search by inference provider', () => {
+    const by = (providers: string): HubRequest => ({
+      ...SEARCH,
+      query: [...(SEARCH.query ?? []), ['inference_provider', providers]],
+    });
+    const failed = async (req: HubRequest, answer: Response) => {
+      hub.on(SEARCH_PATH, answer);
+      const error = await failureOf(send(client(), req, asText));
+      expect(hub.requests).toHaveLength(1);
+      return error;
+    };
+    const saying = (message: string) => respond(400, { 'x-error-message': message });
+
+    it.each([
+      ['alone', by('zzz')],
+      ['with a cursor', withCursor(by('zzz'))],
+    ])('lists what the Hub takes, and all, for a name it does not know: %s', async (_case, req) => {
+      const error = await failed(req, recorded('unknownProvider'));
+      expect(error.code).toBe(ValidationError);
+      expect(error.data).toEqual({ reason: 'unknown_inference_provider' });
+      expect(error.message).toBe(
+        'Hugging Face has no inference provider "zzz". The names it takes include baseten, cohere, cerebras, deepinfra, fal-ai, featherless-ai, fireworks-ai, groq, hf-inference, novita, nscale, openrouter, ovhcloud, publicai, replicate, scaleway, together, wavespeed, zai-org, cloudflare, featherless, fireworks, z-ai, digitalocean, coreweave, nebius, parasail, perplexity, primeintellect, amazon-bedrock, deepseek, liquid, mistral, moonshotai, reka, tencent, and all for any of them.',
+      );
+    });
+
+    it('names each unknown one once, though the Hub repeats its list for every one', async () => {
+      const list = 'Invalid option: expected one of "cohere"|"fal-ai"';
+      const error = await failed(
+        by('fal,cohere,cerebra'),
+        saying(`* ${list} * at [0] * ${list} * at [2]`),
+      );
+      expect(error.message).toBe(
+        'Hugging Face has no inference provider "fal", "cerebra". The names it takes include cohere, fal-ai, and all for any of them.',
+      );
+    });
+
+    it.each([
+      ['no list', '* Invalid option * at [0]'],
+      ['another wording', 'Unknown inference provider "zzz", see "groq"'],
+      ['names of another form', 'Invalid option: expected one of "Fal AI"|"<b>"|"x y"'],
+      ['a list that has the name', 'Invalid option: expected one of "zzz"|"groq" * at [0]'],
+    ])('says only what is certain when the message has %s', async (_case, message) => {
+      const error = await failed(withCursor(by('zzz')), saying(message));
+      expect(error.code).toBe(ValidationError);
+      expect(error.data).toEqual({ reason: 'unknown_inference_provider' });
+      expect(error.message).toBe('Hugging Face did not accept the inference provider "zzz".');
+    });
+
+    it('does not offer all when all is what the Hub refuses', async () => {
+      const error = await failed(by('all'), recorded('unknownProvider'));
+      expect(error.data).toEqual({ reason: 'unknown_inference_provider' });
+      expect(error.message).toBe('Hugging Face did not accept the inference provider "all".');
+    });
+
+    it.each([
+      ['a name that never ends', (length: number) => `expected one of "${'a'.repeat(length)}`],
+      ['quotes alone', (length: number) => `expected one of ${'"'.repeat(length)}`],
+      ['names alone', (length: number) => `expected one of ${'"a"|'.repeat(length / 4)}`],
+      ['the same words again', (length: number) => 'expected one of '.repeat(length / 16)],
+    ])('reads a message in time linear in its length: %s', { timeout: 0 }, async (_case, text) => {
+      const cpuMs = async (length: number) => {
+        const message = `Invalid option: ${text(length)}`;
+        const runs: number[] = [];
+        for (let run = 0; run < 5; run += 1) {
+          hub.on(SEARCH_PATH, saying(message));
+          const before = process.threadCpuUsage();
+          const error = await failureOf(send(client(), by('zzz'), asText));
+          const { system, user } = process.threadCpuUsage(before);
+          expect(error.data).toEqual({ reason: 'unknown_inference_provider' });
+          runs.push((system + user) / 1_000);
+        }
+        return Math.min(...runs);
+      };
+      const first = await cpuMs(5_000);
+      let last = first;
+      for (let length = 10_000; length <= 320_000; length *= 2) last = await cpuMs(length);
+      expect(last / Math.max(first, 0.1)).toBeLessThan(256);
+    });
+
+    it('is still invalid_cursor when the Hub refuses the cursor', async () => {
+      const error = await failed(withCursor(by('groq')), recorded('invalidSearchCursor'));
+      expect(error.code).toBe(ValidationError);
+      expect(error.data).toEqual({ reason: 'invalid_cursor' });
+    });
+
+    it.each([
+      ['a field, which it words as it does a provider', () => recorded('refusedField')],
+      ['a sort', () => recorded('refusedParameter')],
+      ['something it does not name', () => respond(400)],
+    ])('is still an InternalError when the Hub refuses %s', async (_case, answer) => {
+      for (const req of [by('groq'), withCursor(by('groq'))]) {
+        hub.on(SEARCH_PATH, answer());
+        const error = await failureOf(send(client(), req, asText));
+        expect(error.code).toBe(InternalError);
+        expect(error.data?.reason).toBeUndefined();
+      }
+      expect(hub.requests).toHaveLength(2);
+    });
+
+    it('is never about a provider when the request names none', async () => {
+      const error = await failed(SEARCH, recorded('unknownProvider'));
+      expect(error.code).toBe(InternalError);
+    });
   });
 
   it.each([
@@ -603,6 +740,9 @@ describe('status classification', () => {
     ['401 on a search', SEARCH, SEARCH_PATH, 401, JsonRpcErrorCode.Unauthorized],
     ['403 with another message', RECORD, RECORD_PATH, 403, JsonRpcErrorCode.Forbidden],
     ['404 without a code', RECORD, RECORD_PATH, 404, JsonRpcErrorCode.NotFound],
+    ['404 on a search', SEARCH, SEARCH_PATH, 404, JsonRpcErrorCode.NotFound],
+    ['401 on an account', ACCOUNT, ACCOUNT_PATH, 401, JsonRpcErrorCode.Unauthorized],
+    ['403 on an account', ACCOUNT, ACCOUNT_PATH, 403, JsonRpcErrorCode.Forbidden],
     ['409', RECORD, RECORD_PATH, 409, JsonRpcErrorCode.Conflict],
     ['410', RECORD, RECORD_PATH, 410, JsonRpcErrorCode.InvalidRequest],
     ['422', RECORD, RECORD_PATH, 422, JsonRpcErrorCode.ValidationError],

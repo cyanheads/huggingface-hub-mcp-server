@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import errors from '../fixtures/huggingface-hub/errors.json' with { type: 'json' };
 import spacesPage from '../fixtures/huggingface-hub/search-spaces.json' with { type: 'json' };
 import {
+  type Answer,
   advertisedInput,
   callList,
   callTool,
@@ -17,6 +18,7 @@ import {
   HOSTILE_LINE,
   HOSTILE_TEXT,
   json,
+  movedTo,
   quotaSpent,
   shownAs,
   useHub,
@@ -67,12 +69,23 @@ const shown = ({ repo_id, ...fields }: { repo_id: string }) => ({
   prose: [],
 });
 
-/** Runs a search that matches nothing, and gives back what it sent and what it said. */
+/** Runs a search that matches one Space, and gives back what it sent. */
 async function searchFor(args: Record<string, unknown>) {
-  hub.answer(PATH, json([]));
+  hub.answer(PATH, json([{ id: 'a/b' }]));
   const { data } = await callList(searchSpaces, args);
   const url = hub.requests().at(-1);
   return { data, sent: filtersOf(url), url };
+}
+
+/**
+ * Runs a search that matches nothing.
+ *
+ * @param lookups - The answers to what it then asks about its names, by path.
+ */
+async function matchNothing(args: Record<string, unknown>, lookups: Record<string, Answer> = {}) {
+  hub.answer(PATH, json([]));
+  for (const [path, answer] of Object.entries(lookups)) hub.answer(path, answer);
+  return (await callList(searchSpaces, args)).data;
 }
 
 describe('definition', () => {
@@ -228,6 +241,27 @@ describe('request', () => {
     [{ sdk: 'Stream-Lit' }, 'filter=streamlit'],
   ])('folds the spelling of an enum: %j', async (args, param) => {
     expect((await searchFor(args)).sent).toEqual([param]);
+  });
+
+  it('reads pasted dashes and quotes as plain ones', async () => {
+    const { data, sent } = await searchFor({
+      query: '\u201csite\u2011builder\u201d',
+      author: '"example\u2011org"',
+      uses_model: 'openai/whisper\u2011large-v3',
+      uses_dataset: '\u201crajpurkar/squad\u201d',
+    });
+    expect(sent).toEqual([
+      'author=example-org',
+      'datasets=rajpurkar/squad',
+      'models=openai/whisper-large-v3',
+      'search=site-builder',
+    ]);
+    expect(data.appliedFilters).toEqual([
+      'query=site-builder',
+      'author=example-org',
+      'uses_model=openai/whisper-large-v3',
+      'uses_dataset=rajpurkar/squad',
+    ]);
   });
 
   it('never asks for a tag list', async () => {
@@ -520,10 +554,6 @@ describe('limit', () => {
 describe('notice', () => {
   it.each([
     [
-      { author: 'OpenAI' },
-      'No Spaces matched. author must match the namespace exactly, including case.',
-    ],
-    [
       { query: 'a chat demo' },
       'No Spaces matched. query matches words in repository IDs, not card text; try fewer words.',
     ],
@@ -533,15 +563,60 @@ describe('notice', () => {
     ],
     [{ sdk: 'static' }, 'No Spaces matched.'],
     [
-      { uses_model: 'a/b' },
-      'No Spaces matched. A Space can link a repository by a former ID, so try that spelling too.',
-    ],
-    [
-      { query: 'q', author: 'a', limit: 3_000 },
+      { query: 'q', author: 'a b', limit: 3_000 },
       'limit 3000 is above the 1000-row maximum, so 1000 was applied. No Spaces matched. author must match the namespace exactly, including case. query matches words in repository IDs, not card text; try fewer words. Filters combine with AND; drop one and search again.',
     ],
   ])('explains why %j matched nothing', async (args, notice) => {
-    expect((await searchFor(args)).data.notice).toBe(notice);
+    expect((await matchNothing(args)).notice).toBe(notice);
+  });
+
+  it('names the current ID of the model it was asked for, and keeps the filter as it was sent', async () => {
+    const data = await matchNothing(
+      { uses_model: 'qwen/qwen2.5-7b-instruct' },
+      {
+        '/api/models/qwen/qwen2.5-7b-instruct': movedTo('/api/models/Qwen/Qwen2.5-7B-Instruct'),
+        '/api/models/Qwen/Qwen2.5-7B-Instruct': json({ id: 'Qwen/Qwen2.5-7B-Instruct' }),
+      },
+    );
+    expect(data.notice).toBe(
+      "No Spaces matched. The Hub's current ID for this model is Qwen/Qwen2.5-7B-Instruct; search again with uses_model set to it.",
+    );
+    expect(data.appliedFilters).toEqual(['uses_model=qwen/qwen2.5-7b-instruct']);
+  });
+
+  it('says what the Hub has for each name when several are given', async () => {
+    const data = await matchNothing(
+      { author: 'qwen', uses_model: 'a/b', uses_dataset: 'datasets/example-org/data' },
+      {
+        '/api/organizations/qwen/overview': json({ name: 'Qwen' }),
+        '/api/models/a/b': json({ id: 'a/b' }),
+        '/api/datasets/example-org/data': new Response(
+          errors.repoNotFound.body,
+          errors.repoNotFound,
+        ),
+      },
+    );
+    expect(data.notice).toBe(
+      [
+        'No Spaces matched.',
+        "The Hub's current name for this account is Qwen; search again with author set to it.",
+        'The Hub has no public dataset "example-org/data", so check the spelling of uses_dataset, unless the dataset was deleted or made private: links to it still match.',
+        'A Space can link a repository by a former ID, so try that spelling too.',
+        'Filters combine with AND; drop one and search again.',
+      ].join(' '),
+    );
+  });
+
+  it.each([
+    [{ uses_model: 'THUDM/chatglm3-6b' }, 'uses_model'],
+    [{ uses_model: 'a/b', uses_dataset: 'squad' }, 'uses_model and uses_dataset'],
+  ])('says that the rows for %j cover one spelling, former or current', async (args, inputs) => {
+    const { data } = await searchFor(args);
+    expect(data.spaces).toHaveLength(1);
+    expect(data.notice).toBe(
+      `Rows cover one spelling of ${inputs}. A Space can link a repository by its current ID or a former one, so search the other spellings too for a complete list.`,
+    );
+    expect(hub.requests()).toHaveLength(1);
   });
 
   it('shows caller text exactly among the filters', async () => {

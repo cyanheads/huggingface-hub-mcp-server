@@ -78,6 +78,8 @@ export interface ModelSearch extends SearchBase {
   /** Narrows `baseModel`; ignored without it. */
   baseModelRelation?: BaseModelRelation | undefined;
   gated?: boolean | undefined;
+  /** Provider names as the Hub writes them, joined by commas, or `all`. A model matches when any of them serves it now. */
+  inferenceProvider?: string | undefined;
   language?: string | undefined;
   library?: string | undefined;
   license?: string | undefined;
@@ -132,6 +134,8 @@ export interface ModelRow extends RowBase {
   /** `no`, `auto`, or `manual`. */
   gated?: string;
   library?: string;
+  /** Inference providers serving the model now. Absent when the Hub does not say. */
+  live_providers?: string[];
   parameter_count?: number;
   task?: string;
 }
@@ -159,6 +163,16 @@ export interface SpaceRow extends RowBase {
   title?: string;
 }
 
+/** A hosted API that serves a model, as the Hub lists it. */
+export interface InferenceProvider {
+  adapter?: string;
+  provider: string;
+  /** The provider's own name for the model, or for the endpoint that loads an adapter. */
+  provider_model_id?: string;
+  status?: string;
+  task?: string;
+}
+
 /** One repository's record. Fields that do not apply to its type are absent. */
 export interface RepoRecord extends RepoAddress {
   app_file?: string;
@@ -177,9 +191,12 @@ export interface RepoRecord extends RepoAddress {
   downloads_all_time?: number;
   formats?: string[];
   gated?: string;
-  gguf?: { architecture?: string; context_length?: number };
+  /** Read from one GGUF file, which need not be the model itself. */
+  gguf?: { architecture?: string; context_length?: number; file_parameter_count?: number };
   hardware?: string;
   hub_url: string;
+  /** Hosted APIs the Hub lists for a model, whatever their status. Absent when it does not say. */
+  inference_providers?: InferenceProvider[];
   languages?: string[];
   last_modified?: string;
   library?: string;
@@ -190,6 +207,8 @@ export interface RepoRecord extends RepoAddress {
   main_branch_bytes?: number;
   modalities?: string[];
   models?: string[];
+  /** ID of the model the author names as newer, as declared. */
+  newer_version?: string;
   parameter_count?: number;
   parameters_by_dtype?: { count: number; dtype: string }[];
   pretty_name?: string;
@@ -237,6 +256,8 @@ export interface RepoFile {
 
 /** One file or folder in a listing. */
 export interface TreeEntry {
+  /** ID of the entry's git object: a file's blob, which for one stored in LFS is the pointer, or a folder's tree. */
+  git_oid?: string;
   last_commit?: { commit: string; date: string; title: string };
   path: string;
   /** SHA-256 of a file stored in LFS. */
@@ -313,18 +334,33 @@ export interface Vocabulary {
   stale: boolean;
 }
 
+/**
+ * What the Hub has under the name of an account or a repository. `sent` is the name a search used.
+ *
+ * - `exact`: that very name.
+ * - `other`: another one, because `sent` differs in case or is a former ID.
+ * - `missing`: nothing public.
+ * - `disabled`: a repository it gives no access to, whatever its name is now.
+ * - `unchecked`: not known, because the Hub could not be asked.
+ */
+export type NameCheck =
+  | { sent: string; status: 'disabled' | 'exact' | 'missing' | 'unchecked' }
+  | { current: string; sent: string; status: 'other' };
+
 /** How a filter value the caller wrote was matched against its vocabulary. */
 export interface ResolvedFilter {
+  /** Set when the input is a listed language code and not a name. `nameless` is one of two or three letters that the Hub lists with the code itself as its label. */
+  givenCode?: 'named' | 'nameless';
   /** The value as the caller wrote it, trimmed. */
   input: string;
   kind: VocabularyKind;
-  /** Other codes that carry the same language label. */
+  /** Other codes that carry the same language label, whether the input was that label or a code. */
   otherCodes: string[];
   repoType: VocabularyRepoType;
   /** `unchecked` when the vocabulary could not be loaded. */
   status: 'listed' | 'unchecked' | 'unlisted';
-  /** For an unlisted value, up to three listed ones that hold all of its words. */
+  /** For an unlisted value, up to three listed ones: the language a regional code starts with, then those that hold all of its words. */
   suggestions: string[];
-  /** The value to send. */
+  /** The value to send. Unless listed, it is the input with plain dashes and without its prefix and quotes. */
   value: string;
 }
