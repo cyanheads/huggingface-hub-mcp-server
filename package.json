@@ -48,12 +48,13 @@
   "keywords": [
     "huggingface",
     "hugging-face",
+    "huggingface-hub",
+    "huggingface-models",
+    "huggingface-datasets",
+    "huggingface-spaces",
     "machine-learning",
-    "models",
+    "llm",
     "datasets",
-    "spaces",
-    "model-registry",
-    "license",
     "mcp",
     "model-context-protocol",
     "mcp-server",
@@ -61,7 +62,7 @@
     "bun",
     "stdio",
     "streamable-http",
-    "ai-agent"
+    "ai-agents"
   ],
   "author": "Casey Hand <casey@caseyjhand.com> (https://caseyjhand.com)",
   "repository": {

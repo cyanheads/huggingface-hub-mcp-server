@@ -1,12 +1,18 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.cyanheads/huggingface-hub-mcp-server",
-  "description": "Search Hugging Face models, datasets, and Spaces; read repository metadata, cards, and files.",
+  "description": "Search Hugging Face models, datasets, and Spaces; check licenses and lineage; read cards and files.",
   "repository": {
     "url": "https://github.com/cyanheads/huggingface-hub-mcp-server",
     "source": "github"
   },
   "version": "0.1.1",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://huggingface-hub.caseyjhand.com/mcp"
+    }
+  ],
   "packages": [
     {
       "registryType": "npm",

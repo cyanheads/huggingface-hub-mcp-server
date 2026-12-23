@@ -16,7 +16,7 @@
     "model-context-protocol",
     "huggingface",
     "machine-learning",
-    "models",
+    "llm",
     "datasets"
   ],
   "mcpServers": "./.codex-plugin/mcp.json",
