@@ -102,7 +102,7 @@ The tool modules read it while they load (`countLimit`), so a malformed value st
 
 ### Hub access
 
-Every request goes through `src/services/huggingface-hub/http.ts`, which paces, retries, and classifies failures. `HF_TOKEN` is sent only on search and repository-record requests, and only after `hub-token.ts` confirms it has no permissions (plus the `whoami-v2` check itself). Private repositories are never returned.
+Every request goes through `src/services/huggingface-hub/http.ts`, which paces and retries; `http-failures.ts` classifies what failed. It reads two hosts: `huggingface.co`, and `datasets-server.huggingface.co` (the Hub's dataset viewer), which has a pacer of its own and never receives the token. `HF_TOKEN` is sent only on search and repository-record requests, and only after `hub-token.ts` confirms it has no permissions (plus the `whoami-v2` check itself). Private repositories are never returned.
 
 ---
 
@@ -175,18 +175,23 @@ src/
   services/
     huggingface-hub/
       hub-service.ts                    # One method per read (init/accessor pattern)
-      http.ts                           # Only call site for huggingface.co
+      http.ts, http-failures.ts         # Only call site for the Hub and its dataset viewer, what a failure means
       hub-token.ts                      # Whether HF_TOKEN may be sent
-      cache.ts, vocabulary.ts           # Response cache, tag lists
+      cache.ts, vocabulary.ts           # Response cache and daily copies, tag lists
       identifiers.ts, normalize.ts      # Input parsers, response shaping
       plain-text.ts                     # Pasted dashes, quotes, and accents
       card.ts, text-file.ts             # README sections, file text
       evaluation.ts                     # Model results and leaderboards
+      dataset-viewer.ts, feature-type.ts  # Dataset configurations and rows, column types
+      space-hardware.ts                 # Space hardware list
       schemas.ts, types.ts              # Upstream schemas, domain types
   mcp-server/
     tools/
       definitions/[tool-name].tool.ts   # The nine tools
       evaluation.ts                     # Benchmark scores on request
+      dataset-structure.ts              # Configurations, row counts, and columns on request
+      space-hardware.ts                 # What a Space's hardware offers and costs
+      long-lists.ts                     # Languages and links shown in part
       name-checks.ts, optional-read.ts  # Name lookups, reads that may fail
       *.ts                              # Shared inputs, cursors, limits, notices, rendering
 skills/huggingface-hub-guide/           # Skill published to installing agents

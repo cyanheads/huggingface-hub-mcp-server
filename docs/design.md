@@ -1,6 +1,6 @@
 # huggingface-hub-mcp-server: Design
 
-Tool prefix `hfhub_`. Read-only, keyless by default, one upstream host (`https://huggingface.co`). Every parameter, enum value, field, and cap below was seen in a live response or in the Hub's OpenAPI document on 2026-12-22, unless it is listed under [Unconfirmed](#unconfirmed).
+Tool prefix `hfhub_`. Read-only, keyless by default, two upstream hosts: `https://huggingface.co` and the Hub's dataset viewer, `https://datasets-server.huggingface.co`. Every parameter, enum value, field, and cap below was seen in a live response or in the Hub's OpenAPI document between 2026-12-22 and 2026-12-24, or, for the viewer's error codes, in the viewer's source, unless it is listed under [Unconfirmed](#unconfirmed).
 
 ## MCP Surface
 
@@ -13,7 +13,7 @@ All nine tools carry `readOnlyHint: true`, `idempotentHint: true`, `openWorldHin
 | `hfhub_search_models` | Search models by task, library, language, license, lineage, paper, size, or hosted API | `query`, `author`, `task`, `library`, `language`, `license`, `base_model`, `base_model_relation`, `trained_on_dataset`, `arxiv_id`, `min_parameters`, `max_parameters`, `gated`, `inference_provider`, `tags`, `sort`, `limit`, `cursor` |
 | `hfhub_search_datasets` | Search datasets by task, language, license, row count, modality, or format | `query`, `author`, `task`, `language`, `license`, `size_category`, `modality`, `format`, `arxiv_id`, `gated`, `tags`, `sort`, `limit`, `cursor` |
 | `hfhub_search_spaces` | Search Spaces by SDK, or by the model or dataset they use | `query`, `author`, `sdk`, `uses_model`, `uses_dataset`, `tags`, `sort`, `limit`, `cursor` |
-| `hfhub_get_repo` | Read one repository's metadata, and on request its security scan or benchmark scores | `repo_type`, `repo_id`, `security_scan`, `evaluation_results`, `evaluation_limit`, `leaderboard_task` |
+| `hfhub_get_repo` | Read one repository's metadata, what a Space costs to run, and on request its security scan, benchmark scores, or a dataset's structure | `repo_type`, `repo_id`, `full_lists`, `security_scan`, `evaluation_results`, `evaluation_limit`, `leaderboard_task`, `dataset_structure`, `config`, `config_limit` |
 | `hfhub_read_card` | Read a repository's README, whole or by section | `repo_type`, `repo_id`, `revision`, `sections` |
 | `hfhub_read_file` | Read one text file of a repository, whole or in parts | `repo_type`, `repo_id`, `path`, `revision`, `offset`, `max_chars` |
 | `hfhub_list_files` | List a folder of a repository at a revision | `repo_type`, `repo_id`, `revision`, `path`, `recursive`, `include_last_commit`, `limit`, `cursor` |
@@ -36,13 +36,13 @@ Audience: ML engineers choosing models and datasets, researchers tracing which a
 
 ## Requirements
 
-- Read-only. No inference, uploads, discussions, or access requests. File reads return text; weights, images, archives, and anything stored in LFS are listed, never returned.
+- Read-only. No inference, uploads, discussions, or access requests. File reads return text; weights, images, archives, and anything stored in LFS are listed, never returned. Dataset rows are never returned.
 - Every tool works without a credential. An optional `HF_TOKEN` raises the quota for search and record reads and changes nothing a caller can see. A token that could read a private repository is not used.
 - Private repositories are out of scope in every deployment, including the operator's own.
 - The keyless quota is 500 API requests per 5 minutes per IP address, shared by every caller of one server. README and file reads draw on a separate quota of 3,000.
 - Deployment: stdio and Streamable HTTP on Bun or Node. Session mode `stateless`; no tool asks the caller for input mid-call. No auth scopes: the server reads public data and has one level of access.
 - The Hub's Terms of Service grant every user a license to use and redistribute public repository content through the service, and each repository keeps its own license. The server reports that license as declared. The README credits Hugging Face and claims no affiliation.
-- Names, titles, descriptions, tags, card and file text, file names, and commit messages are written by repository authors, and anyone can submit a benchmark score with its notes, source name, and source address by pull request. All of it is data, never instructions.
+- Names, titles, descriptions, tags, card and file text, file names, commit messages, and the names of configurations, splits, columns, and class labels are written by repository authors, and anyone can submit a benchmark score with its notes, source name, and source address by pull request. All of it is data, never instructions.
 
 ## User Goals
 
@@ -57,6 +57,8 @@ Audience: ML engineers choosing models and datasets, researchers tracing which a
 9. Which values can I filter by? → `hfhub_lookup_vocabulary`
 10. Which hosted APIs serve this model, and which models does one serve? → `hfhub_get_repo`, `hfhub_search_models`
 11. How does this model score on benchmarks, and which models lead one? → `hfhub_get_repo` with `evaluation_results`
+12. What would a copy of this Space cost to run? → `hfhub_get_repo`
+13. Which configurations, splits, and columns does this dataset have, and how many rows? → `hfhub_get_repo` with `dataset_structure` or `config`
 
 ## Cross-cutting rules
 
@@ -64,7 +66,7 @@ These apply to every tool. Read them before the per-tool sections.
 
 ### Blank inputs and folding
 
-Form clients send unset optional fields as `''`. Every optional input is wrapped in a `z.preprocess` that turns a blank into `undefined`, and no optional text field uses `.min(1)`. Every text input except `revision`, `path`, and `repo_id` is one line, so a run of whitespace inside it, line breaks included, is read as one space. The framework repairs `"25"` and `"true"` only on fields without a preprocess, so the wrappers for numbers and booleans read those too: digits alone, and `true` or `false` in any case. Enum inputs fold case, spaces, hyphens, and underscores before the check (`Datasets` → `dataset`, `Trending` → `trending`), and the advertised schema keeps the canonical values.
+Form clients send unset optional fields as `''`. Every optional input is wrapped in a `z.preprocess` that turns a blank into `undefined`, and no optional text field uses `.min(1)`. Every text input except `revision`, `path`, `repo_id`, and `config` is one line, so a run of whitespace inside it, line breaks included, is read as one space. The framework repairs `"25"` and `"true"` only on fields without a preprocess, so the wrappers for numbers and booleans read those too: digits alone, and `true` or `false` in any case. Enum inputs fold case, spaces, hyphens, and underscores before the check (`Datasets` → `dataset`, `Trending` → `trending`), and the advertised schema keeps the canonical values.
 
 Text pasted from a web page, a PDF, or a word processor can carry typographic dashes and quotes, which the Hub does not match. `plain-text.ts` rewrites them where neither is ever meant as typed:
 
@@ -74,9 +76,13 @@ Text pasted from a web page, a PDF, or a word processor can carry typographic da
 | `author`, `leaderboard_task`, and every repository ID (`repo_id`, `base_model`, `trained_on_dataset`, `uses_model`, `uses_dataset`) | Every dash becomes `-`, and one pair of quotes around the whole value is dropped |
 | `name_contains` | As above, and any quote left inside is read as `'` |
 | `task`, `library`, `language`, `license`, `modality`, `format` | Matched as written first; see [Filter values the Hub does not know](#filter-values-the-hub-does-not-know) |
-| `tags`, `revision`, `path`, `arxiv_id` | Unchanged |
+| `tags`, `revision`, `path`, `arxiv_id`, `config` | Unchanged |
 
-`query`, a repository ID, and the other one-value inputs are left as written when no letter or digit would remain: `“”` would become a blank, which is an unfiltered search, and a lone `-` makes a Hub search time out with a 504. `query`, `author`, `name_contains`, and `leaderboard_task` are rewritten before their length limit, `appliedFilters`, and the cursor hash see them.
+`query`, a repository ID, and the other one-value inputs are left as written when no letter or digit would remain, since `“”` would become a blank, which reads as unset.
+
+A `query` that holds no letter or digit of any script fails as `invalid_query` before any request, whatever else is set. The Hub has no right answer to one: `.`, `-`, `_`, or `/` alone makes a search time out with a 504, the models API ignores it beside another filter and returns the same rows as without a query, and any other mark matches nothing. `llama -` and `C++` are searched as written. `name_contains` accepts marks, because this server filters those lists itself.
+
+`query`, `author`, `name_contains`, `leaderboard_task`, and `config` are rewritten before their length limit, `appliedFilters`, and the cursor hash see them.
 
 `tags` and `sections` accept a lone value in place of an array. The framework's own lone-value repair does not reach a preprocessed field, so the wrapper does it: a lone string or number becomes a one-element array, except a string that starts with `[`, which is left for the framework's JSON repair.
 
@@ -86,7 +92,7 @@ Every other free-text input has a length limit in its schema, counted after the 
 |:--|:--|--:|:--|
 | Words to look for | `query`, `name_contains` | 200 | |
 | Namespace | `author` | 96 | 96, the Hub's own limit |
-| Filter value | `task`, `library`, `language`, `license`, `modality`, `format`, `leaderboard_task` | 200 | 58, the name of a language; 50 for a task ID of a benchmark |
+| Filter value | `task`, `library`, `language`, `license`, `modality`, `format`, `leaderboard_task`, `config` | 200 | 58, the name of a language; 50 for a task ID of a benchmark |
 | Provider names | `inference_provider` (`MAX_PROVIDERS_CHARS` in `search-models.tool.ts`) | 600 | 376, every provider name joined |
 | ID or its address | `base_model`, `trained_on_dataset`, `uses_model`, `uses_dataset`, `arxiv_id` | 300 | 193, a repository ID with both parts at their longest |
 | Tag | each of `tags` | 300 | 116 in the published lists; 214 for `base_model:quantized:` and the longest ID |
@@ -138,16 +144,16 @@ The comparison is exact, because the Hub's routes are lowercase and it looks up 
 
 **`path`**: string, at most 1,024 characters. Optional on `hfhub_list_files`, where it names a folder, and omitting it or passing `/` means the root; required on `hfhub_read_file`, where it names a file. One leading and one trailing `/` are dropped. The rest is split on `/`, and a blank path, an empty segment, `.`, `..`, a control character, or a lone surrogate is rejected as `invalid_path`.
 
-**URL building.** `encodeURIComponent` leaves `..` unchanged and the URL parser then resolves it, so encoding alone is no defense. One function, `buildHubUrl(segments, query)` in `http.ts`, builds every URL:
+**URL building.** `encodeURIComponent` leaves `..` unchanged and the URL parser then resolves it, so encoding alone is no defense. One function in `http.ts` builds every URL, as `buildHubUrl(segments, query)` for the Hub and `requestUrl(req)` for whichever host a request is for:
 
 1. Each segment is encoded on its own. A revision is one segment, so its `/` becomes `%2F`; the Hub accepts `refs%2Fconvert%2Fparquet`.
-2. The result is parsed with `new URL()`. If its origin is not `https://huggingface.co`, or its `pathname` differs from the string that was built, the function throws `InternalError` before any request.
+2. The result is parsed with `new URL()`. If its origin is not the one the URL was built for, or its `pathname` differs from the string that was built, the function throws `InternalError` before any request.
 
 **Renamed and re-cased IDs.** The Hub answers an old ID, or the right ID in the wrong case, with a 307 to the current one, and keeps the query string. The fetch boundary follows it, and the service reads the current ID from the final URL. Every repository tool returns that ID as `repo_id`, plus `requested_id` when it differs from the input. The one exception is the README of a gated repository, read at an address that serves old IDs without a redirect (see [`hfhub_read_card`](#hfhub_read_card)); there `repo_id` is the ID as sent. A missing README under an old ID is the other: the 404 names no address.
 
 ### Count limits
 
-`countLimit(cap, defaultCount)` in `src/mcp-server/tools/count-limit.ts` builds every `limit` input and `evaluation_limit`, and `applyCountLimit(requested, cap, tool)` applies it. Refs, vocabulary, and `evaluation_limit` have no cap: they pass `undefined` to the first and skip the second.
+`countLimit(cap, defaultCount)` in `src/mcp-server/tools/count-limit.ts` builds every `limit` input, `evaluation_limit`, and `config_limit`, and `applyCountLimit(requested, cap, tool)` applies it. Refs, vocabulary, `evaluation_limit`, and `config_limit` have no cap: they pass `undefined` to the first and skip the second. `config_limit` defaults to 25, and the viewer sends every configuration in one answer.
 
 - The input is `z.number().int().min(1).default(defaultCount).meta({ maximum: undefined })`. Zod's `.int()` alone advertises `maximum: 9007199254740991`; the `.meta()` call removes it, so the schema shows a default and a minimum of 1.
 - A value above the cap is served at the cap, and `notice` names both values. Each such call adds 1 to the counter `hfhub.limit.clamped` (`createCounter` from `/utils`, attribute `tool`), and the first one in a process is logged once at `notice` through the global `logger`.
@@ -159,8 +165,8 @@ A list returns exactly the applied `limit` and fewer only at the end of the set.
 | List | Default | Cap | Why this cap | Bytes at the cap: `structuredContent` / `content[]` | Default page |
 |:--|--:|--:|:--|:--|:--|
 | Models | 25 | 1,000 | Hub maximum | 374 KB / 401 KB | ~10 KB |
-| Datasets | 10 | 1,000 | Hub maximum | 822 KB / 846 KB | ~8 KB |
-| Spaces | 25 | 1,000 | Hub maximum | 518 KB / 518 KB | ~17 KB |
+| Datasets | 10 | 1,000 | Hub maximum | 790 KB / 821 KB | ~7 KB |
+| Spaces | 25 | 1,000 | Hub maximum | 397 KB / 401 KB | ~11 KB |
 | Files | 25 | 1,000 | Hub maximum; 1,001 is a 400 | 205 KB / 230 KB | ~3 KB (computed) |
 | Files with `include_last_commit` | 25 | 100 | Hub maximum with commit data; 101 is a 400 | ~27 KB / ~28 KB (computed) | ~7 KB (computed) |
 | Refs | 25 | none | The Hub returns the full set, so the content is the bound | 147 KB / 160 KB for 965 branches | ~4 KB |
@@ -168,6 +174,21 @@ A list returns exactly the applied `limit` and fewer only at the end of the set.
 | Evaluation results, leaderboard (`evaluation_limit`) | 25 | none | The Hub sends every score in one answer | 75 KB / 85 KB for a leaderboard of 252 rows | 6 KB / 9 KB |
 
 The figures are the tools' own results over live pages, apart from those marked computed, which add to a measured page the 53 bytes of `structuredContent` and 64 of `content[]` that a `git_oid` takes on each row. File rows grow with their paths and commit titles, and a `sha256` adds about 80 bytes to each row that has one: 890 of the 1,000 rows measured had one, and none of the 100 with commit data.
+
+### Long lists
+
+`languages` of a model or dataset, and `models` and `datasets` of a Space, can run to hundreds or thousands of values. `long-lists.ts` shortens them in the tool layer, on a copy. The service and its cache keep the lists as the Hub gives them.
+
+| Result | Values shown of each list |
+|:--|:--|
+| Search rows (`languages` on datasets, `models` and `datasets` on Spaces) | The first 10 |
+| `hfhub_get_repo` | The first 50, or all with `full_lists: true` |
+
+`languages_count`, `models_count`, and `datasets_count` come with a shortened list only. A list of exactly 10 on a row, or 50 on a record, is whole.
+
+The Hub gives at most 200 IDs in a Space's `models` and in its `datasets` (`HUB_LINK_CAP` in `types.ts`): the first ones on the card, repeats included, with no word of the rest. Its `models=` and `datasets=` filters read the same cut lists. A list of exactly 200 is marked with `models_may_be_cut` or `datasets_may_be_cut`, on rows and records. When the card declares more than 200 different IDs, `models_declared_count` or `datasets_declared_count` gives that number. In text, the count of a list that may be cut reads `at least {n}`.
+
+A record's `tags` leaves out the language tags that `languages` holds: `language:xx`, and on a model the bare code. Every other tag stays, and `tags` is never shortened. `unlisted_card_keys` and the `benchmark:official` check read the full values.
 
 ### Cursors
 
@@ -215,14 +236,14 @@ For every filter but language, an unlisted value that returns rows needs no comm
 
 ### Absent values
 
-The Hub leaves out a field it has no value for. In every row and record, a list it leaves out is empty, which is how it reports none. The one exception is the inference providers (`live_providers`, `inference_providers`): the Hub reports none as `{}` or `[]`, so a missing, null, or unreadable mapping is absent from the result. Any other field it leaves out is absent from the result, including the counts, dates, `gated`, `disabled`, and `commit` that the tables below give without "optional": every probed row had them, but their output schemas are optional. A missing count is never 0, and a missing flag is never `false`.
+The Hub leaves out a field it has no value for. In every row and record, a list it leaves out is empty, which is how it reports none. The one exception is the inference providers (`live_providers`, `inference_providers`): the Hub reports none as `{}` or `[]`, so a missing, null, or unreadable mapping is absent from the result. Any other field it leaves out is absent from the result, including the counts, dates, `gated`, `disabled`, and `commit` that the tables below give without "optional": every probed row had them, but their output schemas are optional. A missing count is never 0, and a missing flag is never `false`. A null from the Hub reads as absent, except in `sleep_after_seconds`, where it means never and stays null.
 
 ### Untrusted text
 
 | Text | `structuredContent` | `content[]` |
 |:--|:--|:--|
-| One-line values (IDs, titles, tags, file names, commit titles, notes and source names of scores) | As the Hub sends them | `escapeMarkdownInline()` |
-| Dataset descriptions | Whitespace runs collapsed to one space, ends trimmed. The Hub flattens card Markdown into runs of tabs and newlines and cuts it itself | The same string through `escapeMarkdownInline()` |
+| One-line values (IDs, titles, tags, file names, commit titles, notes and source names of scores, names of configurations, splits, columns, and class labels) | As the Hub sends them | `escapeMarkdownInline()` |
+| Dataset descriptions | Each `&nbsp;` read as a space, whitespace runs collapsed to one space, ends trimmed. The Hub flattens card Markdown into runs of tabs and newlines, cuts it itself, and decodes every entity but `&nbsp;`. Any other entity left in it was written as text, so it stays | The same string through `escapeMarkdownInline()` |
 | Card sections, file text | Verbatim, with CRLF and CR read as LF | `markdown().codeBlock()`, whose fence outgrows any run of backticks inside. The line break before the closing fence is not part of the text |
 | URLs | As built or declared | `markdownLink()`; a relative `license_link` renders as text |
 | Cursors, revisions, commit hashes, `size_category`, and the values and tags `hfhub_lookup_vocabulary` lists | As issued | `markdown().inlineCode()`, so a value such as `1K<n<10K` is copied into the next call without a backslash. A value with a line break goes through `escapeMarkdownInline()` instead: a code span turns a line break into a space, and a blank line ends it |
@@ -239,7 +260,7 @@ A required key is written on every path that returns, since the framework fails 
 | `appliedSort` | string, required | searches | Sort used, including the default |
 | `appliedFilters` | string[], required | searches | What was sent, as `name=value` under the input's own name (`license=apache-2.0`), `query` and `author` included and one entry per tag; empty when unfiltered. Needs an `enrichmentTrailer.render` that joins code spans |
 | `notice` | string, optional | all tools | One string composed from the fragments below |
-| `truncated` | boolean, optional | `hfhub_get_repo` | `true` when `evaluation_limit` left scores out |
+| `truncated` | boolean, optional | `hfhub_get_repo` | `true` when `evaluation_limit` left scores out or `config_limit` left configurations out |
 
 Notice fragments, joined with spaces in this order:
 
@@ -254,7 +275,8 @@ Notice fragments, joined with spaces in this order:
 | First search page has rows, with an unlisted language | `"{value}" is not in the Hub's language list{, which has a, b, c}, so these rows are only repositories tagged with exactly that text. Look it up with hfhub_lookup_vocabulary (repo_type: {type}, kind: language).` |
 | First search page has rows, with an unchecked language | `The Hub's language list could not be loaded, so "{value}" was sent unchecked.` |
 | First search page has rows, with `trained_on_dataset` | `Rows cover one spelling of trained_on_dataset. Authors type a dataset's current ID, a former one, or its name without the namespace, so search the other spellings too for a complete list.` |
-| First search page has rows, with `uses_model` or `uses_dataset` | `Rows cover one spelling of {inputs}. A Space can link a repository by its current ID or a former one, so search the other spellings too for a complete list.` |
+| First search page has rows, with `uses_model` or `uses_dataset` | `Rows cover one spelling of {inputs}. A Space can link a repository by its current ID or a former one, so search the other spellings too.` |
+| First search page has rows, with `uses_model` or `uses_dataset` | `The Hub searches only the first 200 linked {models\|datasets} of a Space, so one that links more can be missing.` With both inputs, `the first 200 linked models and the first 200 linked datasets` |
 | First search page is empty | `No {models\|datasets\|Spaces} matched.` |
 | …with a name the Hub spells differently: `author`, `trained_on_dataset`, `uses_model`, `uses_dataset` | `The Hub's current {name\|ID} for this {account\|model\|dataset} is {current}; search again with {input} set to it.` |
 | …with an `author` the Hub has no account for | `The Hub has no public user or organization "{sent}", so check the spelling of author.` |
@@ -266,12 +288,13 @@ Notice fragments, joined with spaces in this order:
 | …with `query` | `query matches words in repository IDs, not card text; try fewer words.` |
 | …with a `trained_on_dataset` not shown to be wrong | `Authors type dataset IDs by hand, so try a former ID, or {the name without its namespace\|one with a namespace}.` The second is for an ID sent without one |
 | …with a `uses_model` or `uses_dataset` not shown to be wrong | `A Space can link a repository by a former ID, so try that spelling too.` |
+| …with `uses_model` or `uses_dataset` | `The Hub searches only the first 200 linked {models\|datasets} of a Space, so one that links more can be missing.` |
 | …with `inference_provider` | `inference_provider counts only models a provider serves now, so a valid name can match none.` |
 | …with `tags` | `tags must match exactly, including case.` |
 | …with two or more filters | `Filters combine with AND; drop one and search again.` |
 | A page after the first is empty | `This page is empty: the previous page was the last.` |
 
-On an empty first page the order is: the lowered limit, how a language name was read, `No … matched.`, wrong names (`author`, `base_model`, `trained_on_dataset`, `uses_model`, `uses_dataset`), an unchecked or former `base_model`, language codes, unlisted values, unchecked values, `author`, `query`, linked IDs, `inference_provider`, `tags`, and the AND sentence.
+On an empty first page the order is: the lowered limit, how a language name was read, `No … matched.`, wrong names (`author`, `base_model`, `trained_on_dataset`, `uses_model`, `uses_dataset`), an unchecked or former `base_model`, language codes, unlisted values, unchecked values, `author`, `query`, linked IDs, the 200-link limit, `inference_provider`, `tags`, and the AND sentence.
 
 **Name checks.** A search matches a name only as it is spelled, so `name-checks.ts` asks the Hub about the names of a search whose first page is empty, all at once: `author` as an account, and `trained_on_dataset`, `uses_model`, and `uses_dataset` by their records. An `author` that cannot be a namespace (`Qwen/`) is not looked up. No other page is looked into, and the checks never change the search or fail it: a lookup that fails or takes over 5 seconds leaves the name unchecked. `base_model` is the one name checked before the search, on a first page.
 
@@ -288,6 +311,7 @@ Each tool declares its own `errors` array inline and repeats the entries it need
 | `repo_disabled` | `Forbidden`, `thrownBy: 'service'` | The Hub has disabled access to the repository | Hugging Face has disabled this repository. Choose another with hfhub_search_models, hfhub_search_datasets, or hfhub_search_spaces. |
 | `invalid_revision` | `ValidationError` | `revision` cannot be a git ref or commit hash | Pass a branch or tag name from hfhub_list_refs, or the commit hash hfhub_get_repo returns, as revision. |
 | `revision_not_found` | `NotFound`, `thrownBy: 'service'` | The repository exists and the revision does not | List this repository's branches and tags with hfhub_list_refs, then call {tool} again with one of them as revision. A gated repository refuses that list, so for one take the commit from hfhub_get_repo. |
+| `invalid_query` | `ValidationError` | `query` has no letter or digit. Declared by the three searches | Pass a word from the repository ID as query, or omit query to search with the other filters alone, then call {tool} again. |
 | `invalid_cursor` | `ValidationError` | The cursor is malformed, came from another call, or was refused by the Hub | Repeat {tool} with the same arguments that returned this cursor, or omit cursor to start from the first page. |
 | `repo_gated` | `Forbidden`, `thrownBy: 'service'` | The repository is gated and the Hub refuses this request without approval. Declared by `hfhub_read_file` and `hfhub_list_refs` | Per tool, below |
 | `rate_limited` | `RateLimited`, `retryable: true`, `thrownBy: 'service'` | The Hub answered 429, or this server's shared quota is spent for the current window | Wait the number of seconds in retryAfter, then call {tool} again with the same arguments. |
@@ -319,7 +343,7 @@ Always sent: `limit`, `sort`, and `expand[]` for `private`, `pipeline_tag`, `lib
 | `min_parameters`, `max_parameters` | integer ≥0, optional | `num_parameters=min:<n>,max:<n>` | Either bound works alone. Plain integers accepted. GGUF repositories match too, by `gguf.total`, though their rows have no `parameter_count`. That figure covers one file, so `max:100000000` returns 35B models whose repository also holds an adapter. `min > max` → `invalid_parameter_range` |
 | `gated` | boolean, optional | `gated` | `true` returns both approval modes |
 | `inference_provider` | string ≤600, optional | `inference_provider` | One or more names joined by commas, any of which may serve the model; `all` means any provider. Case, spaces, underscores, and pasted dashes and quotes are folded to the Hub's spelling, repeats are dropped, and `all` absorbs the other names. Text with a comma and no name is `unknown_inference_provider`; a blank is unset. The names come from the Hub: an unknown one is a 400 whose message lists those it takes |
-| `tags` | string[] ≤10, optional | `filter` per value | Any other tag, exactly as a record shows it (`gguf`, `custom_code`, `region:us`). Sent as written |
+| `tags` | string[] ≤10, optional | `filter` per value | Any other tag, exactly as a record shows it (`gguf`, `custom_code`, `region:us`). Sent as written. A record gives its languages apart from its tags: one goes in `language`, and any more here as bare codes |
 | `sort` | enum, default `downloads` | `sort` | `downloads`, `likes`, `trending` → `trendingScore`, `created` → `createdAt`, `modified` → `lastModified`. Always descending |
 | `limit` | integer ≥1, default 25 | `limit` | Cap 1,000 |
 | `cursor` | string, optional | `cursor` | |
@@ -343,7 +367,7 @@ Always sent: `limit`, `sort`, and `expand[]` for `private`, `pipeline_tag`, `lib
 
 **`content[]`:** a `###` heading per model with the ID, then its fields as `**Label:** value`. An empty `licenses` renders as `License: not declared` and any other empty list as `none`; absent fields are left out.
 
-**Errors:** `invalid_cursor`, `rate_limited`, and:
+**Errors:** `invalid_query`, `invalid_cursor`, `rate_limited`, and:
 
 | `reason` | Code | When | Recovery (verbatim) |
 |:--|:--|:--|:--|
@@ -355,13 +379,13 @@ Always sent: `limit`, `sort`, and `expand[]` for `private`, `pipeline_tag`, `lib
 
 ### `hfhub_search_datasets`
 
-**Description:** Search public datasets on the Hugging Face Hub by task, language, license, row-count bucket, modality, file format, author, paper, or gating, and rank them by downloads, likes, trend, date, or size in bytes. Filters combine with AND. The query matches words in repository IDs, not descriptions. Each row gives the dataset's description excerpt, tasks, declared licenses, row-count bucket, size in bytes, formats, languages, gating, and downloads. The Hub reports no match total; next_cursor means more follow. Get exact filter values from hfhub_lookup_vocabulary with repo_type dataset, and open one dataset with hfhub_get_repo. To find benchmarks that have a leaderboard, pass benchmark:official in tags; hfhub_get_repo reads the leaderboard.
+**Description:** Search public datasets on the Hugging Face Hub by task, language, license, row-count bucket, modality, file format, author, paper, or gating, and rank them by downloads, likes, trend, date, or size in bytes. Filters combine with AND. The query matches words in repository IDs, not descriptions. Each row gives the dataset's description excerpt, tasks, declared licenses, row-count bucket, size in bytes, formats, languages, gating, and downloads. A row shows the first 10 languages; for the rest, call hfhub_get_repo with full_lists. The Hub reports no match total; next_cursor means more follow. Get exact filter values from hfhub_lookup_vocabulary with repo_type dataset, and open one dataset with hfhub_get_repo. To find benchmarks that have a leaderboard, pass benchmark:official in tags; hfhub_get_repo reads the leaderboard.
 
 **Upstream:** `GET /api/datasets` with `expand[]` for `private`, `downloads`, `downloadsAllTime`, `likes`, `trendingScore`, `gated`, `createdAt`, `lastModified`, `tags`, `description`, `mainSize`.
 
 | Param | Type | Sent as | Notes |
 |:--|:--|:--|:--|
-| `query`, `author`, `arxiv_id`, `gated`, `tags`, `cursor` | as for models | the same | |
+| `query`, `author`, `arxiv_id`, `gated`, `tags`, `cursor` | as for models | the same | A further language goes in `tags` as `language:fr` |
 | `task` | string, optional | `filter=task_categories:<value>` | Finer tasks go in `tags` as `task_ids:<value>` |
 | `language` | string, optional | `filter=language:<code>` | Datasets carry the prefix that models lack |
 | `license` | string, optional | `filter=license:<value>` | One per call, as for models |
@@ -376,13 +400,15 @@ Always sent: `limit`, `sort`, and `expand[]` for `private`, `pipeline_tag`, `lib
 |:--|:--|:--|
 | `repo_id`, `licenses`, `gated`, `downloads_30d`, `downloads_all_time`, `likes`, `trending_score`, `created_at`, `last_modified` | as for models | |
 | `description` | string, optional | The Hub's excerpt of the card, at most about 1,200 characters. Absent on 278 of 1,000 |
-| `tasks`, `modalities`, `formats`, `languages` | string[] | Values of the `task_categories:`, `modality:`, `format:`, `language:` tags. `languages` is complete; one probed dataset lists 1,813 |
+| `tasks`, `modalities`, `formats` | string[] | Values of the `task_categories:`, `modality:`, `format:` tags |
+| `languages` | string[] | The first 10 values of the `language:` tags; one probed dataset has 1,813. See [Long lists](#long-lists) |
+| `languages_count` | number, optional | How many there are, when `languages` is shortened |
 | `size_category` | string, optional | Value of the `size_categories:` tag |
 | `main_branch_bytes` | number, optional | `mainSize` |
 
 **`content[]`:** as for models, with `description` as the first line under the heading.
 
-**Errors:** `invalid_cursor`, `rate_limited`, and:
+**Errors:** `invalid_query`, `invalid_cursor`, `rate_limited`, and:
 
 | `reason` | Code | When | Recovery (verbatim) |
 |:--|:--|:--|:--|
@@ -390,7 +416,7 @@ Always sent: `limit`, `sort`, and `expand[]` for `private`, `pipeline_tag`, `lib
 
 ### `hfhub_search_spaces`
 
-**Description:** Search public Spaces, the demo apps hosted on the Hugging Face Hub, by SDK, author, tag, or the model or dataset they use. Filters combine with AND. The query matches words in repository IDs, not titles or descriptions. Each row gives the title, short description, SDK, running state, declared license, linked models and datasets, and likes. Spaces have no download counts, and the Hub cannot filter them by license. The Hub reports no match total; next_cursor means more follow. Open one Space with hfhub_get_repo.
+**Description:** Search public Spaces, the demo apps hosted on the Hugging Face Hub, by SDK, author, tag, or the model or dataset they use. Filters combine with AND. The query matches words in repository IDs, not titles or descriptions. Each row gives the title, short description, SDK, running state, declared license, linked models and datasets, and likes. A row shows the first 10 linked models and the first 10 linked datasets; for the rest, call hfhub_get_repo with full_lists. Spaces have no download counts, and the Hub cannot filter them by license. The Hub reports no match total; next_cursor means more follow. Open one Space with hfhub_get_repo.
 
 **Upstream:** `GET /api/spaces` with `expand[]` for `private`, `likes`, `trendingScore`, `createdAt`, `lastModified`, `tags`, `sdk`, `runtime`, `models`, `datasets`, `cardData`.
 
@@ -398,8 +424,8 @@ Always sent: `limit`, `sort`, and `expand[]` for `private`, `pipeline_tag`, `lib
 |:--|:--|:--|:--|
 | `query`, `author`, `tags`, `cursor` | as for models | the same | `tags: ["mcp-server"]` finds Spaces that expose an MCP server |
 | `sdk` | enum `gradio \| docker \| static \| streamlit`, optional | `filter=<sdk>` | All 1,000 probed Spaces carry their SDK as a tag |
-| `uses_model` | repo ID, optional | `models` | Matches only the spelling the Space lists: `gpt2` and `openai-community/gpt2` return different Spaces |
-| `uses_dataset` | repo ID, optional | `datasets` | The same: `squad` and `rajpurkar/squad` return different Spaces |
+| `uses_model` | repo ID, optional | `models` | Matches only the spelling the Space lists: `gpt2` and `openai-community/gpt2` return different Spaces. The Hub searches only the first 200 linked models of a Space |
+| `uses_dataset` | repo ID, optional | `datasets` | The same: `squad` and `rajpurkar/squad` return different Spaces, and only the first 200 linked datasets are searched |
 | `sort` | enum, default `likes` | `sort` | `likes`, `trending`, `created`, `modified`. The Hub accepts `downloads` here and returns an order with no meaning, so it is not offered |
 | `limit` | integer ≥1, default 25 | `limit` | Cap 1,000 |
 
@@ -412,11 +438,14 @@ Always sent: `limit`, `sort`, and `expand[]` for `private`, `pipeline_tag`, `lib
 | `sdk` | string, optional | `sdk` |
 | `runtime_stage` | string, optional | `runtime.stage`, open string: `RUNNING`, `PAUSED`, `SLEEPING`, `RUNTIME_ERROR`, `BUILD_ERROR`, and `CONFIG_ERROR` were seen |
 | `licenses` | string[] | `cardData.license`. Spaces carry no `license:` tag |
-| `models`, `datasets` | string[] | Repositories the Space links. Complete; up to 200 were seen |
+| `models`, `datasets` | string[] | The first 10 repositories the Space links. See [Long lists](#long-lists) |
+| `models_count`, `datasets_count` | number, optional | Length of the list the Hub gives, when it is shortened |
+| `models_may_be_cut`, `datasets_may_be_cut` | boolean, optional | `true` when the Hub gives 200, its limit |
+| `models_declared_count`, `datasets_declared_count` | number, optional | Different IDs on the card, when it declares more than 200 |
 
-**`content[]`:** as for models.
+**`content[]`:** as for models, with the counts and marks of the linked lists.
 
-**Errors:** `invalid_cursor`, `rate_limited`, and:
+**Errors:** `invalid_query`, `invalid_cursor`, `rate_limited`, and:
 
 | `reason` | Code | When | Recovery (verbatim) |
 |:--|:--|:--|:--|
@@ -424,7 +453,7 @@ Always sent: `limit`, `sort`, and `expand[]` for `private`, `pipeline_tag`, `lib
 
 ### `hfhub_get_repo`
 
-**Description:** Read one public model, dataset, or Space on the Hugging Face Hub: declared license and its link, current commit, size, likes, papers, and every tag. Models and datasets add gating, downloads, and languages. Models also add task, library, parameter counts, base models, a newer version the author names, training datasets, counts of derived models, and the hosted APIs that serve the model. Datasets also add tasks, row-count bucket, modalities, and formats. Spaces add SDK and version, entry file, hardware, running state, app URL, and linked models and datasets. Set security_scan to true to include files the Hub's malware and pickle scanners flagged, and evaluation_results to true for the benchmark scores of a model or the leaderboard of a benchmark dataset. An old or re-cased ID resolves to the current one. Read the README with hfhub_read_card, a license or configuration file with hfhub_read_file, and list files with hfhub_list_files.
+**Description:** Read one public model, dataset, or Space on the Hugging Face Hub: declared license and its link, current commit, size, likes, papers, and tags. Models and datasets add gating, downloads, and languages. Models also add task, library, parameter counts, base models, a newer version the author names, training datasets, counts of derived models, and the hosted APIs that serve the model. Datasets also add tasks, row-count bucket, modalities, and formats. Spaces add SDK and version, entry file, running state, app URL, linked models and datasets, and hardware with its specifications, price, and sleep time. Set security_scan to true to include files the Hub's malware and pickle scanners flagged, and evaluation_results to true for the benchmark scores of a model or the leaderboard of a benchmark dataset. For a dataset, set dataset_structure to true for its configurations, splits, and row counts, and config to one configuration for its columns and their types; both come from the Hub's dataset viewer. Languages, linked models, and linked datasets can run to hundreds, so each shows its first 50 values unless full_lists is true. An old or re-cased ID resolves to the current one. Read the README with hfhub_read_card, a license or configuration file with hfhub_read_file, and list files with hfhub_list_files.
 
 **Upstream:** `GET /api/{models|datasets|spaces}/{id}` with `expand[]`, one request. `security_scan: true` adds `GET …/{id}/scan` in parallel, which takes about a second. Scores are one more request:
 
@@ -432,6 +461,15 @@ Always sent: `limit`, `sort`, and `expand[]` for `private`, `pipeline_tag`, `lib
 |:--|:--|:--|
 | A model's results | `evaluation_results: true` | `GET /api/models/{id}?expand[]=evalResults` |
 | A benchmark's leaderboard | A dataset with `evaluation_results: true` or a `leaderboard_task` | `GET /api/datasets/{id}/leaderboard?base_model=false`, plus `task_id` when a task is given. A blank `task_id=` is never sent: on `Idavidrein/gpqa` it returned 254 rows of mixed tasks |
+
+Two more reads wait for the record, since they need what it says:
+
+| Read | When | Request |
+|:--|:--|:--|
+| The hardware list | A Space that names its hardware and is not static | `GET /api/spaces/hardware`, one list for every Space, [cached](#caching) for a day |
+| A dataset's structure | A dataset with `dataset_structure: true` or a `config` | `GET /size?dataset=` and `GET /info?dataset=&config=` of the dataset viewer, as under [Dataset structure](#dataset-structure) |
+
+Neither can fail the record. A read that fails or runs out of its [time](#timeouts-and-retries) costs its own fields, and `notice` says so.
 
 A leaderboard is read beside the record, except for a dataset ID without a namespace. The Hub reads `/api/datasets/gsm8k/leaderboard` as the dataset `gsm8k/leaderboard`, so such an ID waits for the record and uses the current ID it gives, and the leaderboard then has 5 seconds. A Space sends no score request.
 
@@ -449,10 +487,14 @@ Selecting fields matters here. Without `expand[]` the Hub adds the full file lis
 | Param | Type | Notes |
 |:--|:--|:--|
 | `repo_type`, `repo_id` | | |
+| `full_lists` | boolean, default `false` | Give `languages`, `models`, and `datasets` whole instead of their first 50 values. It cannot go past the 200 linked models and datasets the Hub gives |
 | `security_scan` | boolean, default `false` | |
 | `evaluation_results` | boolean, default `false` | A model's results, or a dataset's leaderboard. Ignored on a Space, with a notice |
 | `evaluation_limit` | integer ≥1, default 25 | Results or rows to return. No cap |
 | `leaderboard_task` | string ≤200, optional | Datasets only, and ignored elsewhere with a notice. Reads the leaderboard even without `evaluation_results`. Omitted, the Hub chooses the task and does not say which |
+| `dataset_structure` | boolean, default `false` | Datasets only, and ignored elsewhere with a notice. Configurations, splits, and row counts, and the columns when there is only one configuration |
+| `config` | string ≤200, optional | Datasets only, and ignored elsewhere with a notice. One configuration whose splits and columns to read, named exactly as `dataset_structure` lists it. Works without `dataset_structure` |
+| `config_limit` | integer ≥1, default 25 | Configurations to list, and names of failed and of pending ones. No cap |
 
 **Output:** one flat object. Fields that don't apply to the type are absent.
 
@@ -469,10 +511,11 @@ Selecting fields matters here. Without `expand[]` the Hub adds the full file lis
 | `likes`, `trending_score` | number | all | |
 | `downloads_30d`, `downloads_all_time` | number, optional | model, dataset | |
 | `stored_bytes_all_revisions` | number, optional | all | `usedStorage`: everything the repository stores, so often several times the size of one revision |
-| `tags` | string[] | all | Every tag, unmodified |
-| `languages` | string[] | model, dataset | `language:` tags, else `cardData.language` |
+| `tags` | string[] | all | Every tag, unmodified, except those that repeat `languages` |
+| `languages` | string[] | model, dataset | A model's are the card's `language` list and any `language:` tag, each once. A dataset's are its `language:` tags, else `cardData.language`. The first 50 unless `full_lists` |
+| `languages_count` | number, optional | model, dataset | How many there are, when `languages` is shortened |
 | `arxiv_ids`, `dois` | string[] | all | Values of `arxiv:` and `doi:` tags |
-| `unlisted_card_keys` | string[] | all | Card metadata keys whose values appear neither in a field here nor among `tags`, such as `dataset_info` or `extra_gated_prompt`. `hfhub_read_card` section 0 has them in full. `base_model` is named when the card declares more base models than the Hub links; the Hub links only those it can find, and gives the current ID for a former one. `new_version` is named when its value is not shown as `newer_version` |
+| `unlisted_card_keys` | string[] | all | Card metadata keys whose values appear neither in a field here nor among `tags`, such as `dataset_info` or `extra_gated_prompt`. `hfhub_read_card` section 0 has them in full. `base_model` is named when the card declares more base models than the Hub links; the Hub links only those it can find, and gives the current ID for a former one. `new_version` is named when its value is not shown as `newer_version`. `models` or `datasets` of a Space is named when the card lists an ID the Hub's list lacks, as when it declares more than the Hub gives |
 | `task`, `library` | string, optional | model | |
 | `parameter_count` | number, optional | model | `safetensors.total`. Absent for a repository without safetensors files, as in a search row |
 | `parameters_by_dtype` | `{ dtype, count }[]`, optional | model | `safetensors.parameters` |
@@ -488,12 +531,18 @@ Selecting fields matters here. Without `expand[]` the Hub adds the full file lis
 | `size_category`, `main_branch_bytes` | optional | dataset | |
 | `title`, `short_description`, `sdk`, `runtime_stage` | string, optional | space | As in search |
 | `sdk_version`, `app_file` | string, optional | space | `cardData` values |
-| `hardware` | string, optional | space | `runtime.hardware.requested`, the hardware the Space is set to run on. `runtime.hardware.current` is null while a Space is paused or failed. Static Spaces have neither |
+| `hardware` | string, optional | space | `runtime.hardware.requested`, the hardware the Space is set to run on. `runtime.hardware.current` is null while a Space is paused or failed. A static Space runs on none, though the Hub can still give it a requested tier |
+| `hardware_details` | `{ label?, cpu?, memory?, accelerator_memory?, usd_per_minute? }`, optional | space | That tier's entry in the hardware list: `prettyName`, `cpu`, `ram`, `accelerator.vram` (the total for the tier), and `unitCostUSD` when `unitLabel` is `minute`. A `-` is left out. Absent on a static Space, on a tier the list lacks, and when the list could not be read |
+| `sleep_after_seconds` | number or null, optional | space | `runtime.gcTimeout`: seconds without a visitor before the Space sleeps. null when it never sleeps by itself, except that the Hub's documentation has free `cpu-basic` hardware sleep after 48 hours, which `notice` then says. Absent when the Hub does not say, and on a static Space |
+| `replicas_requested` | number or `auto`, optional | space | `runtime.replicas.requested`, each charged separately. Absent on a static Space |
 | `app_url` | string, optional | space | `https://` plus `runtime.domains[0].domain`. 84 of 1,000 Spaces have none |
-| `models`, `datasets` | string[] | space | |
+| `models`, `datasets` | string[] | space | The first 50 unless `full_lists` |
+| `models_count`, `datasets_count`, `models_may_be_cut`, `datasets_may_be_cut`, `models_declared_count`, `datasets_declared_count` | optional | space | As in search |
 | `security_scan` | `{ scan_complete, flagged_files: { path, level }[] }`, optional | all | Present only when requested. Lists files with a finding; a pickle file that scanned clean is not in it, so an empty list does not mean the repository has none. `level` is the Hub's: `unscanned`, `safe`, `queued`, `error`, `caution`, `suspicious`, `unsafe` |
 | `evaluation_results` | `{ total_count, results[] }`, optional | model | Present only when requested and read. Each result is `{ benchmark, task, value, date?, verified?, pull_request?, notes?, source_name?, source_url? }`, in the Hub's order |
 | `leaderboard` | `{ task?, total_count, lower_is_better?, rows[] }`, optional | dataset | Present only when asked for and read. Each row is `{ rank, model_id, value, parameter_count?, verified?, pull_request?, notes?, source_name?, source_url? }`; a model can hold several rows. `task` is the `leaderboard_task` given |
+| `dataset_structure` | `{ revision?, partial, row_count?, estimated_row_count?, total_count, configurations[], failed_count, failed[], pending_count, pending[] }`, optional | dataset | Present when `dataset_structure` was true and it could be read. See [Dataset structure](#dataset-structure) |
+| `config_details` | `{ name, revision?, partial, row_count?, estimated_row_count?, column_count?, splits[], columns[], class_labels[] }`, optional | dataset | One configuration: the one `config` names, or the only one there is when `dataset_structure` is true |
 
 `total_count` counts every score, not only those returned, and there is no cursor: the Hub sends all of them in one answer. `lower_is_better` is taken from all rows, and is absent when none states it or two differ. Derived models are always included, so ranks can differ from the Hub's page, which can leave them out. A result file the Hub could not read has no score, so it is counted in `notice` instead of listed. The profiles of people that come with a source are not read. Scores a card states under `model-index` are not included.
 
@@ -504,9 +553,18 @@ Selecting fields matters here. Without `expand[]` the Hub adds the full file lis
 - `licenses` is empty: `The author declared no license. The README may state terms in prose: read it with hfhub_read_card.`
 - `licenses` holds `other`: `The license is "other": the terms are the author's own. See license_name and license_link, and read a license file in this repository with hfhub_read_file.`
 - `gated` is not `no`: `This repository is gated. Its metadata, README, and file list are readable here; its other files and its branches and tags are not, and need approval on huggingface.co.`
+- Long lists, from the table below.
 - The scan request failed: `The security scan could not be read. Call hfhub_get_repo again to retry.` The rest of the record is still returned.
 - Scores, from the table below.
+- Hardware, from the table below.
+- Dataset structure, from the table below.
 - `newer_version` is set, last because the fragments before it speak of this repository: `The author names {id} as a newer version of this model. To see whether another follows it, call hfhub_get_repo with that ID.`
+
+| Long lists | Fragment |
+|:--|:--|
+| A list is shortened | `{lists} holds only the first 50 values here; set full_lists to true for all that the Hub gives.` Several read `models and datasets hold …` |
+| A card declares more linked models or datasets than 200 | `The card declares {n} {models\|datasets} and the Hub gives only the first 200; the rest are in section 0 of hfhub_read_card.` |
+| A linked list has 200 and the card declares no more | `The Hub gives at most 200 linked {models\|datasets} of a Space, so this one can link more than {models\|datasets} shows, even with full_lists.` |
 
 | Scores | Fragment |
 |:--|:--|
@@ -523,7 +581,55 @@ Selecting fields matters here. Without `expand[]` the Hub adds the full file lis
 
 A failed score read never fails the call: the record is returned with the notice.
 
-**`content[]`:** a heading with the ID, `hub_url` as a link, then labeled lines grouped as License and access, Size and use, Lineage and structure, Inference providers (when the Hub says), Tags, and, when it was requested and read, Security scan, Evaluation results, and Leaderboard.
+| Hardware | Fragment |
+|:--|:--|
+| The list could not be read | `The Hub's list of Space hardware could not be read, so hardware_details is missing. Call hfhub_get_repo again in a minute to retry.` |
+| The list does not have the tier | `The Hub's public list of Space hardware does not have the hardware of this Space, so its specifications and price are unknown here.` |
+| An old copy is served | `The Hub's list of Space hardware could not be refreshed: hardware_details is as of {time}, and the price may have changed.` |
+| `cpu-basic` with a null sleep time, after any of the above | `This Space has no sleep time set, but the Hub's documentation has a Space on free cpu-basic hardware sleep after 48 hours without a visitor.` |
+
+| Dataset structure, in this order | Fragment |
+|:--|:--|
+| `config_limit` left names out | `{n} of {count} configurations are left out; set config_limit to {longest} for all.` Failed and pending names are counted the same way, joined with `and` |
+| Configurations failed or are pending | `Rows are unknown for the configurations that the dataset viewer failed to process ({n}) or has yet to process ({m}), and row_count leaves them out.` Only the kinds there are, and the last clause only when some were counted |
+| The viewer lists none | `The dataset viewer lists no configurations of this dataset.` |
+| `/size` is partial | `The dataset viewer read only a part of this dataset, so row counts can be too low. estimated_row_count is its estimate of the whole; a count without one may be whole or not.` |
+| `/info` is partial and `/size` was not read | `The dataset viewer read only a part of this configuration, so its row counts can be too low. Set dataset_structure to true for an estimate of the whole, where the viewer has one.` |
+| A read gave nothing | `The dataset viewer gave no {row counts\|columns of configuration name}: {cause}` Two reads with one cause share a sentence. The causes are under [Dataset structure](#dataset-structure) |
+| The viewer holds nothing under `config`, and `/size` was not read | `A configuration name must match exactly, including case: set dataset_structure to true for the names the viewer has.` |
+| The viewer holds nothing under `config`, and it is not among the names `/size` gives | `A configuration name must match exactly, including case: {those the viewer has are in configurations, failed, and pending\|the viewer has names}.` The second when a name differs only in case, spaces, hyphens, or underscores |
+| The viewer read another commit | `The dataset viewer read commit {revision} and this record is of {commit}, so its counts and columns can describe another version.` |
+| Something is missing, and the card declares `dataset_info` | `The author declares dataset_info in the card, which often has columns and row counts: read section 0 with hfhub_read_card. That section can be very long.` |
+| A model or Space with `dataset_structure` or `config` | `{inputs} applies to datasets only, so it was ignored.` Both read `dataset_structure and config apply … so they were ignored.` |
+
+**`content[]`:** a heading with the ID, `hub_url` as a link, then labeled lines grouped as License and access, Size and use, Lineage and structure, Hardware and billing (when there is any of it, with `never` for a null sleep time), Inference providers (when the Hub says), Tags, and, when it was requested and read, Security scan, Evaluation results, Leaderboard, Dataset structure, and Configuration details.
+
+#### Dataset structure
+
+`dataset-structure.ts` picks the reads. The viewer takes only the current ID, so they wait for the record.
+
+| Call | Reads |
+|:--|:--|
+| `config` | `/info` for it |
+| `dataset_structure` | `/size`, then `/info` when there is exactly one configuration, failed and pending ones counted |
+| Both | `/size` and `/info`, in parallel |
+
+- `dataset_structure.configurations[]` is `{ name, row_count?, estimated_row_count?, column_count?, splits[] }` and lists those the viewer counted. `total_count` is their number. `failed` and `pending` are names, each list cut at `config_limit` with its full count beside it.
+- `row_count` is absent when nothing was counted, not 0. `estimated_row_count` is given only where the viewer knows it counted a part, and can fall below `row_count`. `partial` says the viewer read only a part, commonly the first 5 GB. `revision` is its `X-Revision` header.
+- `config_details` takes its rows, column count, and splits from `/size` when that was read, since only those carry estimates. From `/info` alone, `row_count` is the sum of the splits and is given only when every split has a count.
+- `columns[]` is `{ name, type }`, every column. `feature-type.ts` writes a type in one line (`list<int64>`, `struct<text: string, start: int32>`, `audio (16000 Hz)`, `class label`), with `…` below 24 levels of nesting.
+- `class_labels[]` is `{ column, names }` for every column or nested field that is a class label, with every name in order, since a number in the data means the name at its position.
+
+The viewer says why it has no answer in `x-error-code`, which `dataset-viewer.ts` reads (`REFUSALS`):
+
+| Code | Cause in the notice |
+|:--|:--|
+| `ExternalUnauthenticatedError`, `ExternalAuthenticatedError` | `it refuses gated datasets.` for a gated one, else `it says that this dataset is missing or not public.` |
+| `PreviousStepStillProcessingError`, `ResponseNotReady` | `it has yet to process the data. Call hfhub_get_repo again in a few minutes.` |
+| `RenamedDatasetError`, `NotSupportedRenamedRepositoryError` | `it says that this dataset was just renamed. Call hfhub_get_repo again in a few minutes.` |
+| `ConfigNotFoundError`, `ResponseNotFound` | `it holds nothing under that name.` |
+| Any other | What it means where the server has words for it (`UNSUPPORTED`), else `it does not support the data or failed to process it`, then the code |
+| None, or `AuthCheckHubRequestError` or `UnexpectedApiError` | `the read failed. Call hfhub_get_repo again in a minute to retry.` |
 
 **Errors:** `invalid_repo_id`, `repo_not_found`, `repo_disabled`, `rate_limited`.
 
@@ -709,7 +815,7 @@ If `treesize` fails, the listing is still returned, `folder_bytes` is absent, an
 | `repo_type`, `kind` | string | |
 | `filter_input` | string | The search input that takes these values |
 | `fetched_at` | string | When this copy was read from the Hub |
-| `entries[]` | `{ value, label, tag, group? }` | `value` is what to pass to `filter_input`; `tag` is how records show it. For `tags` inputs the two are equal. `group` is the task family: `nlp`, `cv`, `audio`, `multimodal`, `tabular`, `rl`, `other` |
+| `entries[]` | `{ value, label, tag, group? }` | `value` is what to pass to `filter_input`; `tag` is the whole tag, which a record shows among its `tags`, or a language in `languages`. For `tags` inputs the two are equal. `group` is the task family: `nlp`, `cv`, `audio`, `multimodal`, `tabular`, `rl`, `other` |
 | `next_cursor` | string, optional | |
 
 **Notices:** nothing matched: `No {kind} contains "{input}". Call hfhub_lookup_vocabulary without name_contains to list all {n}.` A stale copy: `The Hub could not be reached to refresh this list; this is the copy read at {fetched_at}.`
@@ -727,12 +833,13 @@ If `treesize` fails, the listing is still returned, `folder_bytes` is absent, an
 
 | Service | Wraps | Used by |
 |:--|:--|:--|
-| `HubService` (`src/services/huggingface-hub/hub-service.ts`, created in `setup()`, read through `getHubService()`) | `https://huggingface.co` | All nine tools |
+| `HubService` (`src/services/huggingface-hub/hub-service.ts`, created in `setup()`, read through `getHubService()`) | `https://huggingface.co` and `https://datasets-server.huggingface.co` | All nine tools |
 
 | File in `src/services/huggingface-hub/` | Responsibility |
 |:--|:--|
-| `hub-service.ts` | `searchModels`, `searchDatasets`, `searchSpaces`, `getRepo`, `checkRepoId`, `checkAccount`, `getSecurityScan`, `getModelEvaluation`, `getLeaderboard`, `readTextFile`, `readCard` (undefined when the repository has no README), `listTree`, `getFolderSize`, `listRefs`, `getVocabulary`, `resolveFilterValue`, `dispose` |
-| `http.ts` | The only upstream call site: URL building, token header, pacing, retries, status classification |
+| `hub-service.ts` | `searchModels`, `searchDatasets`, `searchSpaces`, `getRepo`, `checkRepoId`, `checkAccount`, `getSecurityScan`, `getModelEvaluation`, `getLeaderboard`, `readTextFile`, `readCard` (undefined when the repository has no README), `listTree`, `getFolderSize`, `listRefs`, `getVocabulary`, `resolveFilterValue`, `getSpaceHardware`, `getDatasetSize`, `getConfigurationDetails`, `dispose` |
+| `http.ts` | The only upstream call site, for both hosts: URL building, token header, pacing, retries |
+| `http-failures.ts` | What a failed fetch means: status classification, the quota a 429 is on, where a redirect leads |
 | `hub-token.ts` | Decides whether `HF_TOKEN` may be sent |
 | `schemas.ts` | Zod schemas for Hub responses. Only `id` and the fields that identify a row are required; unknown keys are dropped, and a null reads as absent |
 | `normalize.ts` | Hub JSON → domain types |
@@ -740,27 +847,31 @@ If `treesize` fails, the listing is still returned, `folder_bytes` is absent, an
 | `vocabulary.ts` | Vocabulary cache and `resolveFilterValue` |
 | `plain-text.ts` | The plain form of pasted dashes and quotes, and text without its accents |
 | `evaluation.ts` | Schemas, types, and normalization of a model's results and a leaderboard |
+| `space-hardware.ts` | Schema, type, and normalization of the hardware list |
+| `dataset-viewer.ts` | Schemas, types, and normalization of the viewer's answers, and its refusals |
+| `feature-type.ts` | A column's type in one line, and the names of its class labels |
 | `card.ts` | README sectioning |
 | `text-file.ts` | LFS pointer and UTF-8 checks, line endings, character ranges |
-| `cache.ts` | In-process TTL and LRU cache with a byte budget, and the wait on a load that several callers share |
+| `cache.ts` | In-process TTL and LRU cache with a byte budget, the wait on a load that several callers share, and the daily copy of a list the Hub publishes once for everyone |
 | `types.ts` | Domain types |
 
 ### Fetch boundary
 
-`request(req, reader, ctx)` sends one GET, and `reader.read` turns its answer into a result. It is built on the framework's `fetchWithTimeout`, called with `redirect: 'manual'`, the redirect statuses and 400, 401, 403, 404, and 429 as `expectedStatuses`, and `errorHeaders: ['location', 'x-error-code', 'x-error-message', 'ratelimit']`.
+`request(req, reader, ctx)` sends one GET, and `reader.read` turns its answer into a result. It is built on the framework's `fetchWithTimeout`, called with `redirect: 'manual'`, the redirect statuses and 400, 401, 403, 404, and 429 as `expectedStatuses` (the viewer adds 422, 500, 501, and 503), and `errorHeaders: ['location', 'x-error-code', 'x-error-message', 'ratelimit']`.
 
-- **Redirects.** `http.ts` follows up to five, and only to `https://huggingface.co`. A target anywhere else is never requested: it fails as a non-retryable `ServiceUnavailable`, and so does a sixth redirect. Another site's 401 or 404 can therefore never be read as the Hub's word on a repository.
+- **Redirects.** `http.ts` follows up to five, and only on the host that was asked. A target anywhere else is never requested: it fails as a non-retryable `ServiceUnavailable`, and so does a sixth redirect. Another site's 401 or 404 can therefore never be read as the Hub's word on a repository.
 - **Failures.** The helper throws an `McpError` with the status and the named headers on `error.data`. `classifyFailure` replaces it with this server's own error and keeps the original only as `cause`, so no upstream header or message reaches the caller. The one exception is the names of inference providers, matching `[a-z0-9-]+`, which are taken from the Hub's message for `unknown_inference_provider`.
-- **Headers.** `User-Agent: huggingface-hub-mcp-server/{version} (+https://github.com/cyanheads/huggingface-hub-mcp-server)`, with the version from `core.config.mcpServerVersion`, and `Accept: application/json` (`text/plain` for cards and files).
+- **Headers.** `User-Agent: huggingface-hub-mcp-server/{version} (+https://github.com/cyanheads/huggingface-hub-mcp-server)`, with the version from `core.config.mcpServerVersion`, and `Accept: application/json` (`text/plain` for cards and files), on both hosts.
 - **Body limit.** 16 MiB, streamed and refused past that as a non-retryable `ServiceUnavailable`. The largest list probed was 1.4 MB.
-- **Parsing.** An HTML page or invalid JSON on a 200 from the API is a transient `ServiceUnavailable`. A schema mismatch is a non-retryable `ServiceUnavailable` that names the operation.
+- **Parsing.** An HTML page or invalid JSON on a 200 from either API is a transient `ServiceUnavailable`. A schema mismatch is a non-retryable `ServiceUnavailable` that names the operation.
 
 ### Status classification
 
-One function, `classifyFailure(req, error)` in `http.ts`, maps every HTTP failure, inside the pacer's task so that a 429 can close the pacer's gate (see [Pacing](#pacing)). It reads the status, `x-error-code`, and `x-error-message`. Messages use this server's words, since the Hub's 401 text would read as an authentication failure. A 401 or 403 on a request that carried the token never reaches this table; see [`HF_TOKEN`](#hf_token).
+One function, `classifyFailure()` in `http-failures.ts`, maps every HTTP failure, inside the pacer's task so that a 429 can close the pacer's gate (see [Pacing](#pacing)). It reads the status, `x-error-code`, and `x-error-message`. Messages use this server's words, since the Hub's 401 text would read as an authentication failure. A 401 or 403 on a request that carried the token never reaches this table; see [`HF_TOKEN`](#hf_token).
 
 | Status | `x-error-code` | Other signal | Result |
 |:--|:--|:--|:--|
+| Any but 429 | any | A viewer request, with a code other than `AuthCheckHubRequestError` and `UnexpectedApiError` | `viewer_refused`, not retried, which never reaches a caller: the service turns it into a [refusal](#dataset-structure) |
 | 401 | none | | `repo_not_found` on a repository request. The Hub answers `Invalid username or password.` for a missing repository and for a private one |
 | 401, 404 | `RepoNotFound` | | `repo_not_found` |
 | 404 | any | An account lookup | `account_not_found`, which never reaches a caller |
@@ -784,7 +895,7 @@ The service throws each reason without a `recovery`; the framework fills it from
 A Hugging Face token authenticates as its owner, and most tokens can read the owner's private repositories. A shared server must not pass that access on, and dropping private rows from a response is not enough to stop it. A search cursor encodes the last row's internal ID and sort value, a short or empty page shows that something was withheld, and fields that list linked repositories could name ones only the owner sees. So the server uses a token only when the token has no such access, and three rules hold together:
 
 1. **Only a token without repository access is used.** Before the first request that would carry it, `hub-token.ts` calls `GET /api/whoami-v2` with the token and accepts it only when `auth.accessToken.role` is `fineGrained` and `auth.accessToken.fineGrained` has an empty `scoped` array, no `canReadGatedRepos: true`, and no entry in `global`, which is a fine-grained token created with no permissions. Any other answer, an unexpected shape included, leaves the token unused, and the process log gets one warning that names `HF_TOKEN` and says what kind to create. A token with characters outside `/^[\x21-\x7E]+$/` is refused the same way without being sent, because a runtime can quote an invalid header value in the error it throws. A check that fails on a timeout, a network error, a body that is not JSON, a redirect off the Hub, a 429, or a 5xx also leaves the token unused, without that warning. Every check holds for 10 minutes, whatever came of it, and then runs again. A permission added right after one goes unnoticed for those 10 minutes, during which the ID of a private repository that a public one links to can reach callers and enter the cache. Concurrent callers share one check, which runs outside the pacers so that a 429 on the owner's quota does not hold keyless requests.
-2. **It is sent only where the response states `private`:** search and record requests. A request can carry it only if its reader supplies `repositories`, the function that lists the repositories in the answer, so the check in rule 3 cannot be left out. Card, file, file tree, folder size, ref, security scan, evaluation result, leaderboard, account lookup, and vocabulary requests never carry it, so the Hub itself refuses private repositories there.
+2. **It is sent only where the response states `private`:** search and record requests. A request can carry it only if its reader supplies `repositories`, the function that lists the repositories in the answer, so the check in rule 3 cannot be left out. Card, file, file tree, folder size, ref, security scan, evaluation result, leaderboard, account lookup, vocabulary, and hardware list requests never carry it, so the Hub itself refuses private repositories there. No request to the dataset viewer carries it.
 3. **Any sign of private access ends its use.** When a request that carried the token returns a repository whose `private` is not exactly `false` (a missing flag counts), or gets a 401 or 403, the response is discarded before caching and the same request is sent again without the token. The caller gets the keyless answer, with the same rows, cursor, and errors. What happens to the token depends on what the answer says about it:
 
    | Answer to the request with the token | The token |
@@ -794,7 +905,7 @@ A Hugging Face token authenticates as its owner, and most tokens can read the ow
    | 401 or 403 on a record, and the keyless repeat succeeds | Set aside then: the Hub refuses with the token what it gives without one |
    | 401 or 403 on a record, and the keyless repeat fails | Stays in use. The Hub refuses a missing or disabled repository to anyone, and a call that names one must not cost every other caller the owner's quota |
 
-- The token goes only to `https://huggingface.co`, because no other origin is ever requested.
+- The token goes only to `https://huggingface.co`. The `Authorization` header is set for that origin alone, and a redirect never leaves the host it started on.
 - It never appears in an error, a log line, or a result. Both the warning and the set-aside are written to the process log through the global `logger`, without repository IDs, because `ctx.log` reaches the client.
 - What it changes: requests that carry it draw on the owner's quota (1,000 per 5 minutes on a free account) in place of the shared per-IP 500.
 
@@ -809,19 +920,22 @@ The whole process shares one `createPacer` per quota:
 | `hub-api` | API requests without a token | 60 per 30 s and 480 per 300 s | 4 |
 | `hub-api-token` | API requests with the token; created when the token is first accepted | 120 per 30 s and 960 per 300 s | 4 |
 | `hub-files` | Cards and files | 300 per 30 s and 2,900 per 300 s | 4 |
+| `dataset-viewer` | Requests to the dataset viewer, which states no quota | 60 per 30 s and 480 per 300 s | 4 |
 
 - The short window keeps one busy caller from spending the whole quota in seconds.
 - Each `run()` passes `maxWaitMs: 10_000`. A call that would wait longer is shed with `reason: 'pacer_shed'`, which `withRetry` does not retry; `http.ts` turns it into `rate_limited`, keeping `retryAfter`, outside `withRetry`.
 - Each pacer has `cooldown: { baseMs: 2_000, maxMs: 300_000 }`. A 429 carries `retryAfter` from the header's `t`, so it holds every queued call until the Hub's window resets. That covers an IP address shared with other software.
-- A 429 closes a pacer only when the `RateLimit` header names the quota the pacer counts (`api` for both API pacers, `resolvers` for files) or names none. The Hub counts some addresses on quotas of their own, and one of those running out says nothing about this one. The caller gets `rate_limited` with its wait either way.
+- A 429 closes a pacer only when the `RateLimit` header names the quota the pacer counts (`api` for both API pacers, `resolvers` for files) or names none. The Hub counts some addresses on quotas of their own, and one of those running out says nothing about this one. The caller gets `rate_limited` with its wait either way. The viewer sends no such header, so any 429 from it closes its own gate, and neither host's 429 closes the other's.
 - `dispose()` clears the pacers in `createApp({ teardown })`.
 
 ### Timeouts and retries
 
 - 15 s per request, a redirect being a request of its own, and 30 s in total, through `withRetry({ maxRetries: 1, baseDelayMs: 500, maxDelayMs: 10_000, deadlineMs: 30_000 })` with the pacer inside. The slowest probed request took 1.1 s.
-- Retried once: network errors, attempt timeouts, 408, every 5xx except 501, API bodies that are not JSON, and a 429 whose wait is at most 10 s. Other 4xx answers are never retried.
-- `ctx.signal` reaches every request. A caller's cancellation is rethrown unchanged, including from the optional scan, score, folder-size, and name-check requests, which otherwise degrade.
+- Retried once: network errors, attempt timeouts, 408, every 5xx except 501, API bodies that are not JSON, and a 429 whose wait is at most 10 s. Other 4xx answers are never retried, and neither is a viewer answer with an error code of its own, but for the two that report a fault of the moment.
+- `ctx.signal` reaches every request made for one caller. A caller's cancellation is rethrown unchanged, including from the optional scan, score, folder-size, name-check, hardware, and viewer reads, which otherwise degrade.
 - A lookup that comes before or after the request a call is for, and not beside it, has 5 seconds, its wait for a slot and its retry included (`LATE_READ_BUDGET_MS` in `optional-read.ts`): the name checks, `base_model` on any page, and the leaderboard of a dataset ID without a namespace. A search can take 15 seconds for its lists and 30 for its page, so with this it still answers within 60.
+- The hardware list gets 2 seconds of a caller's time, since no caller asked for it. Its load runs on a 15-second clock of its own and goes on without the caller.
+- Each viewer read has 10 seconds. At worst a record takes 30 seconds and its two viewer reads 10 each, one after the other, so the call still ends within 60.
 
 ### Caching
 
@@ -836,7 +950,10 @@ An entry counts as what its value takes in memory, not as the bytes of the respo
 | What a check found of a name, missing or disabled included | 60 s, as long as the empty page that raised it, so that a repeated search spends no more of the shared quota. A failed check is not kept |
 | Text of a file at a revision, `README.md` included | 5 min |
 | File page, folder size, refs | 60 s |
-| Vocabulary list | 24 h, held outside the LRU so it is never evicted |
+| A dataset's size, a configuration's columns | 5 min. A refusal or a failed read is not kept |
+| Vocabulary list, hardware list | 24 h, held outside the LRU so they are never evicted |
+
+**Hardware list.** It loads on the first record that needs it, and concurrent callers share one load. When a refresh fails, the old copy is served with its date in the notice. After any failed load the next waits a minute, and with no copy the calls in that minute do without the list at once.
 
 **Vocabulary refresh.** Lists load on first use, one per `kind`: under 7 KB each, apart from languages at 291 KB for models and 499 KB for datasets. Concurrent callers share one load, which runs under its own 15 s timeout so that one caller's cancellation does not fail the others. When a refresh fails, the old copy is served with a notice and the next refresh waits 10 minutes. Only a list that has never loaded can fail, as `rate_limited` when the quota is spent and as `vocabulary_unavailable` otherwise.
 
@@ -845,7 +962,7 @@ An entry counts as what its value takes in memory, not as the bytes of the respo
 | Tool | Hub requests, uncached |
 |:--|:--|
 | Searches | 1, plus 1 per vocabulary on its first use that day, plus 1 for the record of a `base_model` on a first page. An empty first page adds 1 record per linked ID and, for `author`, 1 account lookup or 2 (organization, then user). A later page of a list by a former `base_model` needs its record again |
-| `hfhub_get_repo` | 1, plus 1 for `security_scan`, plus 1 for scores (never for a Space) |
+| `hfhub_get_repo` | 1, plus 1 for `security_scan`, plus 1 for scores (never for a Space). A Space that is not static adds 1 for the hardware list, once a day per process. A dataset adds, on the viewer, 1 for `config`, and 1 or 2 for `dataset_structure` |
 | `hfhub_read_card`, `hfhub_read_file` | 1 from the file quota, or 2 for the README of a gated repository. Later parts of a cached file send none |
 | `hfhub_list_files` | 2 for the first page, then 1 |
 | `hfhub_list_refs` | 1 |
@@ -904,6 +1021,8 @@ One, `skills/huggingface-hub-guide/SKILL.md`, served with `createApp({ skills: '
 - Pinning: commit → `revision` across cards and files, and comparing two revisions by `git_oid`, folders first.
 - Scores: compare only the same benchmark and task, with the setup and who reported each; where to find benchmarks and task IDs.
 - Hosted providers, and the newer version an author names.
+- A dataset's structure and row counts, with what they leave out, and the card's `dataset_info` where the viewer has no answer.
+- A copy of a Space: what to read before making one, and what it costs to run.
 - Code that runs on load: an empty `flagged_files` is not proof, so check the file formats too.
 - Gated repositories: what can be read without approval, and what cannot.
 - What an empty search proves, and what it does not.
@@ -922,6 +1041,9 @@ Unit suites mirror `src/` under `tests/`. Beside them are a definitions smoke su
 | Vocabulary | Every resolution step; stale copy served after a failed refresh; one request for concurrent first loads; search continuing when no list loads |
 | Cursors | Round trip; rejection on changed filters, another tool's token, and garbage; a changed `limit` accepted; no URL in the decoded token |
 | Normalization | String and array `license` and `language`; a non-string YAML element; no `cardData`; no license tag; several license tags; `safetensors` absent |
+| Long lists | Rows and records on each side of 10 and 50; `full_lists`; a list of 200, with and without a longer card; language tags left out of `tags` |
+| Space hardware | Every listed tier; a tier the list lacks; a static Space; an old copy; a failed load and the minute after it |
+| Dataset structure | Each pair of inputs; partial, failed, and pending configurations; every kind of refusal; another revision; feature types and class labels, nested ones included; the 60-second worst case |
 | Card | `#` lines inside fences; no front matter; no headings; joined sections equal to the input; a card on each side of 24,000 bytes; a gated repository read through `/resolve/` |
 | File | Joined parts equal to the file, for several `max_chars` and with a surrogate pair on a boundary; an offset past the end; an empty file; an LFS pointer; a binary body; a folder path; a gated file; the README of a gated repository |
 | Tools | Every declared reason, every notice fragment, every enrichment field on every success path, and `content[]` parsing back to the `structuredContent` values for text holding backticks, brackets, and line breaks |
@@ -936,11 +1058,13 @@ Fixtures are trimmed from recorded Hub responses, with account names replaced by
 - **A missing organization rests on an undocumented endpoint.** Its 404 looks like that of an address that does not exist, so were the endpoint removed, organizations would be reported as missing.
 - **Search rows do not show a newer version.** Only `cardData` holds it, and asking for that takes 1,000 `mteb` rows from 0.8 to 59.8 MB, above the 16 MiB body limit.
 - **Licenses are what authors declare.** Of the 1,000 most-downloaded models, 65 declare none and 134 declare `other`. No tool compares the declared license with the license file; `hfhub_read_file` returns the file's text.
-- **Gated repositories are partly readable.** The Hub gives anyone their metadata, file list, folder sizes, scan, and README. Without approval it masks the SHA-256 of their large files, though not their git object IDs, and refuses their refs and other files.
+- **Gated repositories are partly readable.** The Hub gives anyone their metadata, file list, folder sizes, scan, and README. Without approval it masks the SHA-256 of their large files, though not their git object IDs, and refuses their refs and other files. The dataset viewer refuses them altogether.
 - **Files kept in LFS are not read, text ones included.** The Hub sends a pointer in place of the content.
 - **Training-dataset and paper links depend on what authors typed.** An absent link proves nothing.
 - **A file list can shift while it is paged** if the branch moves: the Hub continues after the last name it returned. A commit hash as `revision` prevents it.
-- **Dataset columns, splits, and exact row counts are not separate fields.** Many cards declare them under `dataset_info`, readable with `hfhub_read_card` section 0, or in parts with `hfhub_read_file` when that section is very large.
+- **Dataset structure is only what the viewer has.** It refuses gated datasets, cannot process every other one, and often counts only the first 5 GB. Many cards declare columns and splits under `dataset_info`, readable with `hfhub_read_card` section 0, or in parts with `hfhub_read_file` when that section is very large. Rows are never returned.
+- **A Space links at most 200 models and 200 datasets on the Hub.** `uses_model` and `uses_dataset` miss a Space that lists the repository after those, and `full_lists` cannot show more. The card has the whole list.
+- **Not every hardware tier has a price.** The public list lacks some, such as `cpu-xl`.
 - **Accounts with quotas above the free tier are not used fully.** The token pacer assumes 1,000 requests per 5 minutes.
 - **The budget is per process.** Two replicas behind one IP address share the Hub's quota without knowing it. Each holds its calls until the window resets once the Hub answers 429.
 
@@ -977,6 +1101,15 @@ Live behavior behind the contracts above.
 | Refs and any `/raw/` file of a gated repository, missing files included | 401 `GatedRepo` |
 | `models=` naming a repository that does not exist, on Spaces | 200 and an empty list |
 | Quotas without a token | `api` 500, `resolvers` 3,000, `pages` 100, `search` 50, each per 300 s |
+| `models` and `datasets` of a Space, and the `models=` and `datasets=` filters | The first 200 IDs the card declares, repeats included |
+| `GET /api/spaces/hardware` | 200 without a token: one entry per tier with `name`, `prettyName`, `cpu`, `ram`, `accelerator`, `unitCostUSD`, `unitLabel`; `-` for a value it has none of. `accelerator.model` and `quantity` are wrong for some tiers: the L40S ones say L4, and `l4x4` says 1 |
+| Viewer `GET /size?dataset=` | Rows and estimates per configuration and split, `partial`, `pending`, `failed`, and `X-Revision`. `HuggingFaceFW/fineweb-2`: 1,320 configurations, 550 failed, 834 KB |
+| Viewer `GET /info?dataset=&config=` | `dataset_info.features` and `splits`, `partial`, `X-Revision` |
+| Viewer, a gated or missing dataset | 401 `ExternalUnauthenticatedError`, the same for both |
+| Viewer, a former ID | 404 `RenamedDatasetError` |
+| Viewer `/info` with an unknown `config` | 404 `ResponseNotFound`; the name is case-sensitive |
+| Viewer, a dataset it cannot process or has turned off | 501 `NotSupportedDisabledViewerError`, `ConfigNamesError`, `EmptyDatasetError`, `DatasetGenerationError`; also 500, such as `FileSystemError` |
+| Viewer, a missing parameter | 422 `MissingRequiredParameter` |
 
 ### Unconfirmed
 
@@ -988,6 +1121,7 @@ No token was used and no failure on the Hub's side occurred while probing, so th
 - `https://hf.co` as an alias. It is parsed locally and never requested.
 - How long a Hub cursor stays valid.
 - A score with `verified: true`: none was seen.
+- The viewer's error codes that the table above does not name, and its quota and 429: it states none.
 
 ## Decisions
 
@@ -1000,7 +1134,7 @@ No token was used and no failure on the Hub's side occurred while probing, so th
 7. **Licenses are an array, as declared.** Repositories declare zero, one, or several. `license_name` and `license_link` come with the record because `other` means nothing without them.
 8. **Cards and files are read by two tools.** Intended use and limitations live in the README, which has headings, so a long one becomes an outline. License terms, configurations, and dependency lists live in files that often have none, so those are read by position in parts the caller sizes. Both spend the larger file quota, and neither cuts text without saying so.
 9. **Croissant metadata is out.** It repeats the card and tags, adds only column names, and is refused for gated datasets.
-10. **Dataset-viewer rows and splits are out for now.** They come from a second host that advertises no quota, uses its own error codes, and refuses gated datasets without a token. Exact row counts are the best candidate for a later addition.
+10. **The dataset viewer gives structure, never rows.** Configurations, splits, counts, and columns are behind two opt-in inputs. The viewer is a second host with no advertised quota and its own error codes, and it refuses gated datasets, so it has its own pacer and a failed read costs only its fields. Returning rows is out.
 11. **Papers are a filter, not a tool.** `arxiv_id` answers "what implements this paper". Reading papers is another service's job.
 12. **Spaces get full record, card, file, and refs support.** The shared addressing makes that free, and a Space's entry file and dependency list are what someone duplicating it needs.
 13. **`security_scan` is opt-in.** It costs a second request and about a second of latency, and most reads do not need it. It is the only place the Hub reports unsafe pickle files; the per-file status its documentation describes on file listings was absent from every listing probed.
@@ -1021,3 +1155,10 @@ No token was used and no failure on the Hub's side occurred while probing, so th
 28. **A large card section is measured in characters.** `hfhub_read_file` counts characters and returns 24,000 by default, so that is the size past which a section needs parts.
 29. **Names are checked only when nothing matched, and the search is left as sent.** An empty page is where a wrong spelling and a true absence look alike; a page with rows costs no extra request.
 30. **A later page of a `base_model` list keeps the ID its first page used.** A cursor is bound to its arguments, so a first page sent unchecked must not fail on the second because the record can be read by then.
+31. **Long lists are shortened by the tools, on a copy.** Picking a dataset or a Space should not cost tens of kilobytes of language codes or model IDs, so rows show 10 and the record 50, with `full_lists` for the rest. The service and cache keep full lists, because one cached record serves every caller.
+32. **A list of 200 linked repositories is marked.** The Hub cuts it without a word, so its length is the only sign.
+33. **Only language tags are taken out of `tags`.** They repeat `languages` by the hundred. Other repeated tags are short, and notices tell callers to filter by some of them.
+34. **Dataset structure is an input of `hfhub_get_repo`, not a tool.** It takes one record read and one viewer read, and the record gives the current ID and the gating, which the viewer's refusal cannot tell apart from a missing dataset.
+35. **The hardware list and the viewer can never fail a record.** Both add to an answer the Hub already gave.
+36. **`sdk` decides whether a Space is static.** The Hub gives static Spaces a replica count and, now and then, a tier.
+37. **An accelerator's name and count come from `prettyName`.** `accelerator.model` and `quantity` are wrong for some tiers.

@@ -29,98 +29,114 @@
 
 ## Overview
 
-Models, datasets, and Spaces (hosted demo apps) from the Hugging Face Hub. Search them, read a repository's record and README, list its files, branches, and tags, and read its text files at a chosen commit, for example to check a model's license and base model before using it, or to find the demos built on a dataset. Runs as a stdio process, a local Streamable HTTP server, or the public hosted endpoint above, with no API key. Ships the [`huggingface-hub-guide`](./skills/huggingface-hub-guide/SKILL.md) agent skill (`skill://huggingface-hub-guide/SKILL.md`), which MCP clients read for tasks that span several calls: checking a license across a model's lineage, choosing a weight file, comparing revisions, finding files that run code on load, or copying a Space.
-
-The server reads public repositories only. It writes nothing, runs no inference, and does not download weights. It is not affiliated with Hugging Face.
+Look up any public model, dataset, or Space on the Hugging Face Hub. Trace a model's license through its base models, find a GGUF copy under 8 GB, or see which files changed between two revisions. No API key needed.
 
 ### Tools
 
 | Tool | Description |
 |:---|:---|
-| `hfhub_search_models` | Search public models by task, library, language, license, lineage, paper, parameter count, gating, or the hosted API that serves them |
-| `hfhub_search_datasets` | Search public datasets by task, language, license, row-count bucket, modality, file format, paper, or gating |
-| `hfhub_search_spaces` | Search public Spaces by SDK, author, tag, or the model or dataset they use |
-| `hfhub_get_repo` | Read one repository's record: license, gating, current commit, size, lineage, tags, and, on request, a security scan and benchmark scores |
-| `hfhub_read_card` | Read a repository's README, whole or by numbered section |
-| `hfhub_read_file` | Read one text file at a revision, whole or in parts |
-| `hfhub_list_files` | List a folder or the whole tree at a revision, with sizes, git object IDs, and hashes |
-| `hfhub_list_refs` | List a repository's branches, tags, and converted copies |
-| `hfhub_lookup_vocabulary` | Look up the tag values that the model and dataset search filters take |
+| `hfhub_search_models` | Find models by task, language, license, size, base model, training data, paper, or the hosted API that serves them |
+| `hfhub_search_datasets` | Find datasets by task, language, license, row count, kind of data, file format, or paper |
+| `hfhub_search_spaces` | Find Spaces (hosted demo apps) by SDK, author, tag, or the model or dataset they use |
+| `hfhub_get_repo` | Get a repository's license, size, base models, downloads, and current commit, with its security scan, benchmark scores, or a dataset's structure on request |
+| `hfhub_read_card` | Read a model card or other README, whole or by section |
+| `hfhub_read_file` | Read a license, config, or source file at any branch, tag, or commit |
+| `hfhub_list_files` | List files with their sizes and hashes at any branch, tag, or commit |
+| `hfhub_list_refs` | List branches, tags, and copies the Hub converted, such as Parquet versions of datasets |
+| `hfhub_lookup_vocabulary` | Look up the exact task, library, license, and language values that the searches take |
+
+Ships the [`huggingface-hub-guide`](./skills/huggingface-hub-guide/SKILL.md) agent skill (`skill://huggingface-hub-guide/SKILL.md`): steps for license checks, choosing a weight file, comparing revisions, and copying a Space.
 
 ## Capability reference
 
+Several tools share these inputs and limits:
+
+- `repo_type` (`model`, `dataset`, or `space`) and `repo_id` name a repository. The ID is `namespace/name` or its huggingface.co address, and a former ID resolves to the current one
+- `revision` is a branch, tag, or commit hash, `main` by default. Record, card, and file reads return a `commit`; pass it as `revision` to stay on that version
+- In a search, `query` matches words in repository IDs, not card text, and a result matches every filter you send. A `query` without a letter or digit fails with `invalid_query`
+- `limit` sets the rows per page. Send `next_cursor` back as `cursor`, with the same arguments, for the next page
+- Private repositories are never returned. A gated one gives its record, README, and file list, but its other files, branches, and tags fail with `repo_gated`
+
 ### `hfhub_search_models` <sub>tool</sub>
 
-- `query` matches words in repository IDs. Filters: `author`, `task`, `library`, `language`, `license`, `base_model` with an optional `base_model_relation` (`adapter`, `drafter`, `finetune`, `merge`, `quantized`), `trained_on_dataset`, `arxiv_id`, `min_parameters` / `max_parameters`, `gated`, `inference_provider`, and up to 10 `tags`
-- `inference_provider` keeps models that a hosted API serves now: one name, several joined by commas, or `all`. Rows list each model's `live_providers`. Providers change without a new commit, and the filter can lag behind the rows.
-- `sort`: `downloads` (default), `likes`, `trending`, `created`, or `modified`. 25 models per page by default, at most 1,000; pass `next_cursor` back as `cursor`.
-- Rows carry task, library, declared licenses, gating, parameter count, base models, downloads, and likes. `parameter_count` is absent for repositories without safetensors files, GGUF ones included, and the parameter filters judge a GGUF repository by one of its files.
+- Filters: `author`, `task`, `library`, `language`, `license`, `trained_on_dataset`, `arxiv_id`, `min_parameters`, `max_parameters`, `gated`, and up to 10 `tags`
+- `base_model` finds the models derived from one, and `base_model_relation` keeps one kind: `adapter`, `drafter`, `finetune`, `merge`, or `quantized`
+- `inference_provider` keeps models that a hosted API serves now: a name such as `deepinfra`, several joined by commas, or `all`. Rows name them in `live_providers`
+- `sort` is `downloads` (default), `likes`, `trending`, `created`, or `modified`; `limit` is 25 by default, at most 1,000
+- GGUF-only repositories have no `parameter_count`, and the Hub judges their size by one file, so the parameter filters can misplace them
+- Apache-licensed speech recognition for Japanese, up to a billion parameters: `{ "task": "automatic-speech-recognition", "language": "Japanese", "license": "apache-2.0", "max_parameters": 1000000000 }`
+- GGUF copies of Qwen3 8B: `{ "base_model": "Qwen/Qwen3-8B", "base_model_relation": "quantized", "tags": ["gguf"] }`
 
 ---
 
 ### `hfhub_search_datasets` <sub>tool</sub>
 
-- `query` matches words in repository IDs. Filters: `author`, `task`, `language`, `license`, `size_category` (a row-count bucket), `modality`, `format`, `arxiv_id`, `gated`, and up to 10 `tags`
-- `sort`: `downloads` (default), `likes`, `trending`, `created`, `modified`, or `size` (bytes). 10 datasets per page by default, at most 1,000.
-- Rows carry a README excerpt, task categories, declared licenses, row-count bucket, `main_branch_bytes`, modalities, formats, languages, gating, downloads, and likes
+- Filters: `author`, `task`, `language`, `license`, `modality`, `format`, `arxiv_id`, `gated`, `size_category` (a row-count bucket such as `1M<n<10M`), and up to 10 `tags`
+- `sort` is `downloads` (default), `likes`, `trending`, `created`, `modified`, or `size` (bytes); `limit` is 10 by default, at most 1,000
+- Rows carry a README excerpt, tasks, licenses, row-count bucket, size in bytes, formats, the first 10 languages, and downloads
+- The tag `benchmark:official` finds benchmarks with a leaderboard, which `hfhub_get_repo` can read
+- Question answering in Parquet, Japanese included: `{ "task": "question-answering", "language": "Japanese", "format": "parquet" }`
 
 ---
 
 ### `hfhub_search_spaces` <sub>tool</sub>
 
-- `query` matches words in repository IDs. Filters: `author`, `sdk` (`gradio`, `docker`, `static`, `streamlit`), `uses_model`, `uses_dataset`, and up to 10 `tags` (`mcp-server` finds Spaces that expose an MCP server). The Hub cannot filter Spaces by license.
-- `sort`: `likes` (default), `trending`, `created`, or `modified`. 25 Spaces per page by default, at most 1,000.
-- Rows carry title, short description, SDK, `runtime_stage`, declared license, linked models and datasets, and likes
+- Filters: `author`, `sdk` (`gradio`, `docker`, `static`, `streamlit`), `uses_model`, `uses_dataset`, and up to 10 `tags`. The tag `mcp-server` finds Spaces that expose an MCP server
+- `sort` is `likes` (default), `trending`, `created`, or `modified`; `limit` is 25 by default, at most 1,000
+- Rows carry the title, SDK, running state, license, the first 10 linked models and datasets, and likes. The Hub has no license filter for Spaces
+- The Hub links at most the first 200 models and 200 datasets of a Space's card, so `uses_model` and `uses_dataset` miss a repository listed after them
 
 ---
 
 ### `hfhub_get_repo` <sub>tool</sub>
 
-- Takes `repo_type` (`model`, `dataset`, `space`) and `repo_id`. An old or re-cased ID resolves to the current one, reported beside `requested_id`.
-- Every type returns declared license, head `commit` of the main branch, likes, papers, and tags; models and datasets add gating and downloads. Models add parameter counts, base models, training datasets, and derived-model counts; datasets add row-count bucket and formats; Spaces add SDK version, entry file, hardware, running state, and app URL.
-- Models also list `inference_providers`, the hosted APIs the Hub names for them, and `newer_version` when the author names a successor. No listed provider says nothing about running the model yourself.
-- `security_scan: true` adds the files that the Hub's malware and pickle scanners flagged. An empty list does not mean the repository has no pickle files.
-- `evaluation_results: true` adds a model's benchmark scores, or a benchmark dataset's leaderboard (`leaderboard_task` picks the task). 25 by default, with `evaluation_limit` for more. Anyone can submit a score by pull request, so read its notes and source.
+- Every record has the declared license, current `commit`, papers, tags, and likes; models and datasets add gating and downloads
+- Models add parameter counts, `base_models`, training datasets, counts of derived models, `inference_providers`, and the `newer_version` an author names
+- Datasets add row-count bucket, size, and formats. Spaces add SDK version, entry file, running state, app URL, and hardware with its specifications, price per minute, sleep time, and replicas
+- `dataset_structure: true` adds a dataset's configurations, splits, and row counts, and `config` the columns of one configuration with their types and class labels. Both come from the Hub's dataset viewer, which refuses gated datasets and counts only a part of the largest ones
+- Languages, linked models, and linked datasets show their first 50 values unless `full_lists` is true
+- A converted copy can declare a different license than its base model, so open the `base_models` too
+- `security_scan: true` lists the files that the Hub's malware and pickle scanners flagged. An empty list does not mean there are no pickle files
+- `evaluation_results: true` adds a model's benchmark scores or a benchmark dataset's leaderboard, 25 rows unless you raise `evaluation_limit`. `leaderboard_task` picks the leaderboard's task
 
 ---
 
 ### `hfhub_read_card` <sub>tool</sub>
 
-- A README of up to 24,000 bytes comes back whole. A longer one comes back as an outline; call again with up to 100 numbers in `sections`. Section 0 is the metadata block. Each section has its `offset`, so `hfhub_read_file` can read a very large one in parts.
-- `revision` defaults to `main`. Pass the returned `commit` as `revision` so section numbers keep their meaning.
-- Works on gated repositories. A repository with no README returns `card_found: false`.
+- A README of up to 24,000 bytes comes back whole. A longer one comes back as a numbered outline; call again with up to 100 of its numbers in `sections`. Section 0 is the metadata block
+- Each section has an `offset`, from which `hfhub_read_file` can read a very long one in parts
+- `card_found: false` means the repository has no README
 
 ---
 
 ### `hfhub_read_file` <sub>tool</sub>
 
-- Takes `path`, `revision` (default `main`), `offset`, and `max_chars` (default 24,000, no upper limit). A longer file returns `next_offset`.
-- Text only: binary files and files stored in LFS, such as most weights, are refused as `not_text`. A file over 16 MiB is not read.
-- In a gated repository only `README.md` can be read (`repo_gated` otherwise)
+- Takes a `path`, an `offset`, and `max_chars` (default 24,000, no upper limit). `next_offset` is present while text remains
+- Reads text files of up to 16 MiB. Binary files and files in Git LFS, such as most weights, fail with `not_text`
 
 ---
 
 ### `hfhub_list_files` <sub>tool</sub>
 
-- Lists one folder (`path`, root when omitted) at `revision` (default `main`), or the whole tree with `recursive: true`. 25 entries per page by default, at most 1,000.
-- Entries carry path, type, size, `git_oid` (present in gated repositories too; compare it between two revisions to see what changed), and the SHA-256 of files stored in LFS (absent in gated repositories). The result adds `download_base_url`, and the first page adds `folder_bytes`.
+- Lists the folder at `path` (default the root), or everything below it with `recursive: true`; `limit` is 25 by default, at most 1,000
+- Entries have a size, a `git_oid`, and for LFS files a `sha256`, which the Hub hides in gated repositories. The first page adds the total, `folder_bytes`
+- To see what changed between two revisions, list the same folder at each and compare: an equal `git_oid` means equal content
 - `include_last_commit: true` adds the commit that last changed each entry and lowers the page maximum to 100
 
 ---
 
 ### `hfhub_list_refs` <sub>tool</sub>
 
-- Returns `branch`, `tag`, and `convert` refs (copies the Hub converted, such as a dataset's Parquet version), each with its commit and the `revision` to pass to other tools. Pull request refs are left out.
-- `name_contains` filters by words in the name. 25 refs per page by default, with no maximum; `totalCount` gives the exact number.
-- Not available for gated repositories (`repo_gated`)
+- Each ref has a `kind` (`branch`, `tag`, or `convert`), its `commit`, and the `revision` to pass to other tools. Pull request refs are left out
+- `name_contains` filters by words in the name. `limit` is 25 by default with no maximum, and `totalCount` is exact
 
 ---
 
 ### `hfhub_lookup_vocabulary` <sub>tool</sub>
 
-- `repo_type` is `model` or `dataset`, and `kind` is `task`, `library`, `license`, `language`, or `other`. Datasets also have `subtask`, `modality`, `format`, and `size_category`.
-- Entries carry `value`, `label`, and `tag`, and `filter_input` names the search input that takes the value. `name_contains` matches all three; 25 entries per page by default, with no maximum.
-- Lists are kept for 24 hours; if a refresh fails, the old copy is returned with a notice
+- `repo_type` is `model` or `dataset`. `kind` is `task`, `library`, `license`, `language`, or `other`, and for datasets also `subtask`, `modality`, `format`, or `size_category`
+- Entries have the `value` to search with, and `filter_input` names the search input that takes it. `name_contains` narrows the list: `Japanese` finds `ja`
+- `limit` is 25 by default with no maximum. The Hub's lists are incomplete, so a value missing here, a library above all, can still be in use
 
 ## Features
 
@@ -128,18 +144,17 @@ Built on [`@cyanheads/mcp-ts-core`](https://github.com/cyanheads/mcp-ts-core): s
 
 Hugging Face-specific:
 
-- `repo_id` accepts `namespace/name` or a huggingface.co address
-- Task, library, language, license, modality, and format filters ignore case, spaces, hyphens, and underscores in listed values, and a language can be given by English name (`Japanese` for `ja`). A value missing from the Hub's list is still sent.
-- Pasted typographic dashes and quotes are read as plain ones, and a language name can be typed without its accents
-- A search that matches nothing says when the Hub spells an account, model, or dataset name differently, or has no public record of it
-- Request pacing under the Hub's quotas, one retry for transient failures, and an in-process cache: searches and file listings for 60 s, records and file contents for 5 min
+- Read-only: it writes nothing to the Hub, runs no models, and downloads no weights
+- Filters take plain wording: `question answering` is read as `question-answering`, and `Japanese` as `ja`. A value the Hub does not list is searched as written
+- A search that finds nothing says when the Hub spells an author, model, or dataset differently, or has no public record of it
+- Searches and file lists are cached for 60 seconds, records, dataset structure, and files for 5 minutes, and vocabulary lists and Space hardware prices for 24 hours. A transient failure is retried once
 
 Agent-friendly output:
 
-- Licenses, tags, and cards are what each author declared, and can be missing or wrong; benchmark scores are claims that anyone can submit. Record, card, and file reads return a commit hash, so an answer can name the version it came from.
-- Searches report no total, because the Hub gives none; `next_cursor` is present while more rows remain, and `appliedFilters` shows each filter as it was sent
-- Failures carry a typed `reason` (such as `repo_not_found`, `repo_gated`, `revision_not_found`, `rate_limited` with `retryAfter`) and a recovery hint
-- Card and file text is shown in code fences and labeled as written by the repository's authors
+- Licenses, tags, and cards are shown as their authors declared them, and can be missing or wrong. Benchmark scores can come from anyone, so each one carries the submitter's notes and source when given
+- Searches report no total, because the Hub gives none. `appliedFilters` shows each filter as it was sent
+- Failures carry a recovery hint and a typed `reason`, such as `repo_not_found`, `revision_not_found`, or `rate_limited` with `retryAfter`
+- Card and file text comes in code fences, labeled as written by the repository's authors
 
 ## Getting started
 
@@ -168,13 +183,13 @@ For other clients, add this to the MCP config file:
 }
 ```
 
-An optional [`HF_TOKEN`](#hf_token) raises the request quota for searches and record reads (`-e HF_TOKEN=your-token`, or an `env` entry). For Docker or a source build, see [Running the server](#running-the-server).
+An optional [`HF_TOKEN`](#hf_token) doubles the request quota for searches and record reads. For Docker or a source build, see [Running the server](#running-the-server).
 
 ## Configuration
 
 | Variable | Description | Default |
 |:---|:---|:---|
-| `HF_TOKEN` | Hugging Face token that raises the request quota for searches and record reads. Must be fine-grained with no permissions; any other is ignored. See [HF_TOKEN](#hf_token). | none |
+| `HF_TOKEN` | Hugging Face token for a higher request quota. Only a fine-grained token with no permissions is used. See [HF_TOKEN](#hf_token). | none |
 | `HFHUB_CLAMP_LIMITS` | Lower a `limit` above its maximum to the maximum, with a notice. Set to `false` to reject it. | `true` |
 | `MCP_TRANSPORT_TYPE` | Transport: `stdio` or `http`. | `stdio` |
 | `MCP_HTTP_PORT` | HTTP server port. | `3010` |
@@ -190,23 +205,26 @@ See [`.env.example`](./.env.example) for every server setting and the common fra
 
 ### HF_TOKEN
 
-Every tool works without a token. `HF_TOKEN` only raises the request quota; it is never used to reach private or gated content.
+Every tool works without a token, and a token never opens private or gated content. It only raises the quota for searches and record reads.
 
-To use it, [create a token](https://huggingface.co/settings/tokens) of the **fine-grained** type and grant it **no permissions**. The server first asks the Hub what the token can do, and sends it on search and repository-record requests only when the Hub confirms it has no permissions of its own. File, card, file-list, ref, scan, score, and vocabulary requests never carry it.
+[Create a token](https://huggingface.co/settings/tokens) of the **fine-grained** type, grant it **no permissions**, and pass it with `-e HF_TOKEN=your-token` or an `env` entry. Any other token is ignored, with one warning in the log, because a token that can read private repositories would share that access with every caller.
 
-Any other token, such as a read or write token or a fine-grained one with a permission, goes only to that check. The server then logs one warning and makes its requests without it. The check repeats every 10 minutes, so a permission added to a token later can go unnoticed for that long. Create a separate token for this server and leave it unchanged.
+The server asks the Hub what the token can do on first use, and again every 10 minutes while in use. A permission added later can go unnoticed for that long, so create a separate token for this server and leave it unchanged. Apart from that check, only searches and record reads carry the token.
 
 ### Rate limits
 
-The Hub counts requests in 5-minute windows, per IP address or, when a request carries a token, per account. The server paces itself below those quotas, and every caller of one process shares its limits:
+The Hub counts requests in 5-minute windows, per IP address or, with a token, per account. The server stays below those quotas with limits of its own, which all callers of one process share:
 
 | Requests | Per 30 seconds | Per 5 minutes |
 |:---|:---|:---|
 | API, sent without a token | 60 | 480 |
 | API, with an accepted token (searches and records) | 120 | 960 |
 | Cards and files | 300 | 2,900 |
+| Dataset viewer (`dataset_structure` and `config`) | 60 | 480 |
 
-A call that would wait more than 10 seconds for a slot fails with `rate_limited` and a `retryAfter` in seconds.
+The dataset viewer is a separate host, `datasets-server.huggingface.co`, that publishes no quota. It never receives `HF_TOKEN`.
+
+A call that would wait more than 10 seconds for a slot fails with `rate_limited` and a `retryAfter` in seconds. When only an extra part of a record has to wait, such as its dataset structure, the record is returned without it and `notice` says so.
 
 ### Usage reports
 
@@ -286,4 +304,6 @@ bun run test
 
 ## License
 
-This project is licensed under the Apache 2.0 License. See the [LICENSE](./LICENSE) file for details.
+This project is licensed under the Apache 2.0 License. See the [LICENSE](./LICENSE) file for details. What you find on the Hub keeps the license its author gave it.
+
+This project is not affiliated with or endorsed by Hugging Face.
