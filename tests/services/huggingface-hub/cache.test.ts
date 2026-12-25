@@ -1,10 +1,11 @@
 /**
- * @fileoverview Tests for the in-process response cache (lifetimes, the size limits, which entry goes first) and for waiting on a load that several callers share.
+ * @fileoverview Tests for the in-process response cache (lifetimes, the size limits, which entry goes first), for waiting on a load that several callers share, and for the daily copy of a published list. How a vocabulary uses one is tested in vocabulary.test.ts.
  * @module tests/services/huggingface-hub/cache.test
  */
 
+import { serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { joinLoad, ResponseCache } from '@/services/huggingface-hub/cache.js';
+import { DailyCopy, joinLoad, ResponseCache } from '@/services/huggingface-hub/cache.js';
 
 const TTL_MS = 60_000;
 
@@ -257,5 +258,108 @@ describe('joinLoad', () => {
     expect(removed.mock.calls.map(([, listener]) => listener)).toEqual(
       added.mock.calls.map(([, listener]) => listener),
     );
+  });
+});
+
+describe('DailyCopy', () => {
+  const DAY_MS = 86_400_000;
+  const FIRST = Date.parse('2026-12-22T12:00:00Z');
+  const stay = new AbortController().signal;
+  const down = serviceUnavailable('The Hub is down.');
+
+  /** A copy whose loads end in `outcomes`, one each: a value, an error, or `'hang'` until the load's own clock runs out. */
+  function copyOf(outcomes: unknown[], waitsWithoutCopy = false) {
+    const load = vi.fn(async ({ signal }: { signal: AbortSignal }) => {
+      const outcome = outcomes.shift();
+      if (outcome === 'hang') {
+        await new Promise((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        });
+      }
+      if (outcome instanceof Error) throw outcome;
+      return outcome;
+    });
+    return {
+      copy: new DailyCopy({ load, operation: 'test list', retryWaitMs: 60_000, waitsWithoutCopy }),
+      load,
+    };
+  }
+  /** A signal that ends as the budget of an optional read does. */
+  const budget = (ms: number) => {
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(new DOMException('Too long.', 'TimeoutError')), ms);
+    return controller.signal;
+  };
+
+  it('is loaded once a day, and says when', async () => {
+    const { copy, load } = copyOf(['old', 'new']);
+    expect(await copy.get(stay)).toEqual({ value: 'old', fetchedAt: FIRST, isStale: false });
+    await vi.advanceTimersByTimeAsync(DAY_MS - 1);
+    expect(await copy.get(stay)).toMatchObject({ value: 'old', isStale: false });
+    expect(load).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await copy.get(stay)).toEqual({
+      value: 'new',
+      fetchedAt: FIRST + DAY_MS,
+      isStale: false,
+    });
+  });
+
+  it('is served old after a failed refresh, and refreshed again only after the wait', async () => {
+    const { copy, load } = copyOf(['old', down, 'new']);
+    await copy.get(stay);
+    await vi.advanceTimersByTimeAsync(DAY_MS);
+    expect(await copy.get(stay)).toEqual({ value: 'old', fetchedAt: FIRST, isStale: true });
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(await copy.get(stay)).toMatchObject({ value: 'old', isStale: true });
+    expect(load).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await copy.get(stay)).toMatchObject({ value: 'new', isStale: false });
+  });
+
+  it.each([
+    [true, 1],
+    [false, 3],
+  ])(
+    'with nothing to serve, holds a failure for the wait when told to: %s',
+    async (waits, loads) => {
+      const failures = Array<Error>(loads).fill(down);
+      const { copy, load } = copyOf([...failures, 'here'], waits);
+      for (let call = 0; call < 3; call += 1) await expect(copy.get(stay)).rejects.toBe(down);
+      expect(load).toHaveBeenCalledTimes(loads);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(await copy.get(stay)).toMatchObject({ value: 'here' });
+    },
+  );
+
+  it('gives an old copy to a caller that runs out of time, and nothing to one that leaves', async () => {
+    const { copy } = copyOf(['old', 'hang']);
+    await copy.get(stay);
+    await vi.advanceTimersByTimeAsync(DAY_MS);
+    const leaving = new AbortController();
+    const hurried = copy.get(budget(2_000));
+    const left = copy.get(leaving.signal).catch((error: unknown) => error);
+    const patient = copy.get(stay);
+    const reason = new Error('Gone.');
+    leaving.abort(reason);
+    expect(await left).toBe(reason);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(await hurried).toMatchObject({ value: 'old', isStale: true });
+    // The load's own 15 seconds are up for the caller that stayed.
+    await vi.advanceTimersByTimeAsync(13_000);
+    expect(await patient).toMatchObject({ value: 'old', isStale: true });
+  });
+
+  it('goes on loading for the others when a caller runs out of time', async () => {
+    let finish = (_value: string): void => undefined;
+    const load = vi.fn(() => new Promise<string>((resolve) => (finish = resolve)));
+    const copy = new DailyCopy({ load, operation: 'test list', retryWaitMs: 60_000 });
+    const hurried = copy.get(budget(2_000)).catch((error: Error) => error.name);
+    const patient = copy.get(stay);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(await hurried).toBe('TimeoutError');
+    finish('here');
+    expect(await patient).toMatchObject({ value: 'here' });
+    expect(load).toHaveBeenCalledTimes(1);
   });
 });
