@@ -71,7 +71,11 @@ export const lookupVocabulary = tool(TOOL, {
           .object({
             value: z.string().describe('The value to pass to filter_input.'),
             label: z.string().describe('Display name.'),
-            tag: z.string().describe('The value as the tags of a repository show it.'),
+            tag: z
+              .string()
+              .describe(
+                'The whole tag, as tags inputs take it. A record shows it among its tags, or a language in languages.',
+              ),
             group: z
               .string()
               .optional()

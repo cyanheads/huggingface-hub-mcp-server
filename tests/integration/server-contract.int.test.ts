@@ -17,6 +17,7 @@ import packageJson from '../../package.json' with { type: 'json' };
 import {
   EXAMPLE_CALLS,
   MISSING_REPO,
+  RECORD_CALLS,
   type ToolName,
 } from '../fixtures/huggingface-hub/example-calls.js';
 // The type alone: loading the module would take this process's own `fetch` away.
@@ -97,10 +98,14 @@ const TOOLS: Record<ToolName, { inputs: string[]; required?: string[]; title: st
     inputs: [
       'repo_type',
       'repo_id',
+      'full_lists',
       'security_scan',
       'evaluation_results',
       'evaluation_limit',
       'leaderboard_task',
+      'dataset_structure',
+      'config',
+      'config_limit',
     ],
     required: ['repo_type', 'repo_id'],
   },
@@ -533,12 +538,14 @@ describe('over stdio', () => {
     expect(structuredContent).toMatchObject({ error: { code: JsonRpcErrorCode.InvalidParams } });
   });
 
-  it('asks huggingface.co alone, under its own name and version, without a token', async () => {
+  it('asks huggingface.co and its dataset viewer alone, under its own name and version, without a token', async () => {
     await callExample(server.send)('hfhub_list_refs');
+    await server.send('tools/call', { name: 'hfhub_get_repo', arguments: RECORD_CALLS.dataset });
     const requests = server.hubRequests();
-    expect(requests.length).toBeGreaterThan(0);
-    for (const { hasToken, url, userAgent } of requests) {
-      expect(new URL(url).origin).toBe('https://huggingface.co');
+    expect(new Set(requests.map(({ url }) => new URL(url).origin))).toEqual(
+      new Set(['https://huggingface.co', 'https://datasets-server.huggingface.co']),
+    );
+    for (const { hasToken, userAgent } of requests) {
       expect(userAgent).toBe(
         `${NAME}/${packageJson.version} (+https://github.com/cyanheads/${NAME})`,
       );

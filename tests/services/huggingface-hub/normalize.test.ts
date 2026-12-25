@@ -306,8 +306,32 @@ describe('dataset rows', () => {
     });
   });
 
-  it.each(['', '\n\t\n'])('leaves out the blank description %j', (description) => {
-    expect(datasetRow({ description })).not.toHaveProperty('description');
+  it.each(['', '\n\t\n', '&nbsp;', ' &nbsp;\n&nbsp; '])(
+    'leaves out the blank description %j',
+    (description) => {
+      expect(datasetRow({ description })).not.toHaveProperty('description');
+      expect(datasetRecord({ description })).not.toHaveProperty('description');
+    },
+  );
+
+  it.each([
+    ['Tasks &nbsp;&nbsp;&nbsp;&nbsp;\n\tFine-tuning', 'Tasks Fine-tuning'],
+    ['5&nbsp;GB', '5 GB'],
+    ['&nbsp;A&nbsp;', 'A'],
+  ])('reads the no-break spaces in %j as spaces', (description, plain) => {
+    expect(datasetRow({ description }).description).toBe(plain);
+    expect(datasetRecord({ description }).description).toBe(plain);
+  });
+
+  it.each([
+    'Quotes are &#039; in the tags',
+    'Reasoning in <think> tags',
+    'Q&A over S&P 500 filings',
+    'https://example.com/?a=1&src=hub&nbsp=2',
+    '&amp;nbsp stays &lt;b&gt;',
+  ])('keeps %j as the Hub gives it', (description) => {
+    expect(datasetRow({ description }).description).toBe(description);
+    expect(datasetRecord({ description }).description).toBe(description);
   });
 
   it('gives every language, however many there are', () => {
@@ -389,6 +413,75 @@ describe('Space rows', () => {
 
   it('leaves out a title that is not text', () => {
     expect(spaceRow({ cardData: { title: null } })).not.toHaveProperty('title');
+  });
+});
+
+describe('the links of a Space', () => {
+  const ids = (count: number) => Array.from({ length: count }, (_, index) => `a/m${index}`);
+  const declared = ids(363);
+
+  it.each<[string, object, object]>([
+    ['one below the limit', { list: ids(199), card: declared }, {}],
+    ['one above it', { list: ids(201), card: declared }, {}],
+    ['none', { list: [], card: undefined }, {}],
+    ['at the limit, without a card list', { list: ids(200) }, { may_be_cut: true }],
+    ['at the limit, all on the card', { list: ids(200), card: ids(200) }, { may_be_cut: true }],
+    ['at the limit, with a null on the card', { list: ids(200), card: null }, { may_be_cut: true }],
+    [
+      'one short of the card',
+      { list: ids(200), card: ids(201) },
+      { may_be_cut: true, declared_count: 201 },
+    ],
+    [
+      'far short of a card that repeats four IDs',
+      { list: ids(200), card: [...ids(359), ...ids(4)] },
+      { may_be_cut: true, declared_count: 359 },
+    ],
+    [
+      'at the limit, with a longer card list only when repeats, blanks, and numbers count',
+      { list: ids(200), card: [...ids(200), 'a/m0', ' ', 7, null, 'a/m1'] },
+      { may_be_cut: true },
+    ],
+  ])('say what the Hub may have left out: %s', (_case, given, expected) => {
+    const { list, card } = given as { card?: unknown; list: string[] };
+    for (const [key, other] of [
+      ['models', 'datasets'],
+      ['datasets', 'models'],
+    ] as const) {
+      const limits = Object.fromEntries(
+        Object.entries(expected).map(([field, value]) => [`${key}_${field}`, value]),
+      );
+      const space = { [key]: list, cardData: { [key]: card } };
+      expect(spaceRow(space)).toStrictEqual({
+        repo_id: 'a/b',
+        licenses: [],
+        [key]: list,
+        [other]: [],
+        ...limits,
+      });
+      expect(spaceRecord(space)).toMatchObject({ [key]: list, ...limits });
+      const marks = Object.keys(spaceRecord(space)).filter((field) => /_cut$|_count$/.test(field));
+      expect(marks.sort()).toEqual(Object.keys(limits).sort());
+    }
+  });
+
+  it.each<[string, unknown, string[]]>([
+    ['every one of its IDs', ['a/m0', 'a/m199'], []],
+    ['one ID, as text', 'a/m7', []],
+    ['a repeated ID', ['a/m0', 'a/m0'], []],
+    ['one ID the Hub cut', ids(201), ['models']],
+    ['one ID the Hub cut, behind repeats', [...ids(200), 'a/m0', 'a/cut'], ['models']],
+    ['an ID in another case', ['A/m0'], ['models']],
+    ['a number', ['a/m0', 7], ['models']],
+    ['a null', null, []],
+  ])('leave a card key unlisted unless they show %s', (_case, models, unlisted) => {
+    const record = spaceRecord({ models: ids(200), cardData: { models, title: 'Demo' } });
+    expect(record.unlisted_card_keys).toEqual(unlisted);
+  });
+
+  it('are checked against a card of 40,000 IDs within the time limit', () => {
+    const record = spaceRecord({ models: ids(200), cardData: { models: ids(40_000) } });
+    expect(record).toMatchObject({ models_declared_count: 40_000, unlisted_card_keys: ['models'] });
   });
 });
 
@@ -544,6 +637,16 @@ describe('model records', () => {
     ]);
   });
 
+  it.each<[string, string[], unknown, string[]]>([
+    ['the card', ['ja', 'en', 'gguf'], ['ja', 'en'], ['ja', 'en']],
+    ['the card, each once', ['en', 'fr'], ['en', 'fr', 'en'], ['en', 'fr']],
+    ['a tag that names a language', ['language:ps', 'gguf'], undefined, ['ps']],
+    ['both, when they differ', ['language:ps', 'en'], ['en'], ['en', 'ps']],
+    ['both, when they agree', ['language:ps', 'ps', 'en'], ['ps', 'en'], ['ps', 'en']],
+  ])('takes languages from %s', (_case, tags, language, languages) => {
+    expect(modelRecord({ tags, cardData: { language } }).languages).toEqual(languages);
+  });
+
   it('tells a model without inference providers from one the Hub says nothing about', () => {
     expect(modelRecord({ inferenceProviderMapping: {} }).inference_providers).toEqual([]);
     for (const mapping of [undefined, null, 'live', { cohere: null }]) {
@@ -658,6 +761,8 @@ describe('Space records', () => {
       app_file: 'app.py',
       // The hardware asked for, not the hardware it runs on now.
       hardware: 'zero-a10g',
+      sleep_after_seconds: 172_800,
+      replicas_requested: 1,
       app_url: 'https://example-user-speech-demo.hf.space',
       models: ['example-user/speech-82M'],
       datasets: [],

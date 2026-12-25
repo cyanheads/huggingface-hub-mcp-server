@@ -8,6 +8,7 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import { getHubService } from '@/services/huggingface-hub/hub-service.js';
 import { parseArxivId } from '@/services/huggingface-hub/identifiers.js';
+import { hasLetterOrDigit } from '@/services/huggingface-hub/plain-text.js';
 import {
   DATASET_SORTS,
   type DatasetSearch,
@@ -16,6 +17,12 @@ import {
 } from '@/services/huggingface-hub/types.js';
 import { applyCountLimit, countLimit, HUB_PAGE_CAP } from '../count-limit.js';
 import { hubCursor } from '../cursor.js';
+import {
+  languageFields,
+  languagesCountOutput,
+  ROW_LIST_ITEMS,
+  shortenLists,
+} from '../long-lists.js';
 import { checkNames } from '../name-checks.js';
 import { listFilters, searchEnrichment, searchNotice, searchTrailer } from '../notices.js';
 import {
@@ -49,8 +56,7 @@ const TOOL = 'hfhub_search_datasets';
 
 export const searchDatasets = tool(TOOL, {
   title: 'Search Hub datasets',
-  description:
-    "Search public datasets on the Hugging Face Hub by task, language, license, row-count bucket, modality, file format, author, paper, or gating, and rank them by downloads, likes, trend, date, or size in bytes. Filters combine with AND. The query matches words in repository IDs, not descriptions. Each row gives the dataset's description excerpt, tasks, declared licenses, row-count bucket, size in bytes, formats, languages, gating, and downloads. The Hub reports no match total; next_cursor means more follow. Get exact filter values from hfhub_lookup_vocabulary with repo_type dataset, and open one dataset with hfhub_get_repo. To find benchmarks that have a leaderboard, pass benchmark:official in tags; hfhub_get_repo reads the leaderboard.",
+  description: `Search public datasets on the Hugging Face Hub by task, language, license, row-count bucket, modality, file format, author, paper, or gating, and rank them by downloads, likes, trend, date, or size in bytes. Filters combine with AND. The query matches words in repository IDs, not descriptions. Each row gives the dataset's description excerpt, tasks, declared licenses, row-count bucket, size in bytes, formats, languages, gating, and downloads. A row shows the first ${ROW_LIST_ITEMS} languages; for the rest, call hfhub_get_repo with full_lists. The Hub reports no match total; next_cursor means more follow. Get exact filter values from hfhub_lookup_vocabulary with repo_type dataset, and open one dataset with hfhub_get_repo. To find benchmarks that have a leaderboard, pass benchmark:official in tags; hfhub_get_repo reads the leaderboard.`,
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     query: queryInput,
@@ -72,7 +78,7 @@ export const searchDatasets = tool(TOOL, {
     arxiv_id: arxivIdInput,
     gated: gatedInput,
     tags: tagsInput.describe(
-      'Other tags a dataset must carry, up to 10, each exactly as a record shows it, such as task_ids:extractive-qa or library:pandas.',
+      'Other tags a dataset must carry, up to 10, each exactly as a record shows it, such as task_ids:extractive-qa or library:pandas. A record gives its languages apart from its tags: pass one as language, and any more here in the form language:fr.',
     ),
     sort: z
       .preprocess(foldEnum(DATASET_SORTS), z.enum(DATASET_SORTS).default('downloads'))
@@ -95,7 +101,12 @@ export const searchDatasets = tool(TOOL, {
               .optional()
               .describe("The Hub's excerpt of the README, cut at about 1,200 characters."),
             tasks: z.array(z.string()).describe('Task categories. Empty when none is tagged.'),
-            size_category: z.string().optional().describe('Bucket for the number of rows.'),
+            size_category: z
+              .string()
+              .optional()
+              .describe(
+                'Bucket for the number of rows. hfhub_get_repo with dataset_structure reads the row counts.',
+              ),
             main_branch_bytes: z
               .number()
               .optional()
@@ -104,7 +115,10 @@ export const searchDatasets = tool(TOOL, {
             formats: z.array(z.string()).describe('File formats. Empty when none is tagged.'),
             languages: z
               .array(z.string())
-              .describe('Every language code tagged. Empty when none is.'),
+              .describe(
+                `The first ${ROW_LIST_ITEMS} language codes tagged. Empty when none is tagged.`,
+              ),
+            ...languagesCountOutput,
             ...downloadOutput,
             ...activityOutput,
           })
@@ -116,6 +130,13 @@ export const searchDatasets = tool(TOOL, {
   enrichment: searchEnrichment,
   enrichmentTrailer: searchTrailer,
   errors: [
+    {
+      reason: 'invalid_query',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'query has no letter or digit',
+      recovery:
+        'Pass a word from the repository ID as query, or omit query to search with the other filters alone, then call hfhub_search_datasets again.',
+    },
     {
       reason: 'invalid_arxiv_id',
       code: JsonRpcErrorCode.ValidationError,
@@ -143,6 +164,9 @@ export const searchDatasets = tool(TOOL, {
 
   async handler(input, ctx) {
     ctx.enrich({ appliedSort: input.sort, appliedFilters: [] });
+    if (input.query !== undefined && !hasLetterOrDigit(input.query)) {
+      throw ctx.fail('invalid_query', 'query has no letter or digit to match in a repository ID.');
+    }
     const arxivId = input.arxiv_id === undefined ? undefined : parseArxivId(input.arxiv_id);
     if (arxivId?.ok === false) throw ctx.fail('invalid_arxiv_id', arxivId.message);
 
@@ -210,7 +234,7 @@ export const searchDatasets = tool(TOOL, {
     if (notice) ctx.enrich.notice(notice);
 
     return {
-      datasets: page.rows,
+      datasets: page.rows.map((dataset) => shortenLists(dataset, ROW_LIST_ITEMS)),
       ...(page.hubCursor !== undefined && { next_cursor: cursors.write(page.hubCursor) }),
     };
   },
@@ -237,7 +261,7 @@ export const searchDatasets = tool(TOOL, {
               fieldLine({
                 Modalities: dataset.modalities,
                 Formats: dataset.formats,
-                Languages: dataset.languages,
+                ...languageFields(dataset),
               }),
               fieldLine(activityFields(dataset)),
             ),

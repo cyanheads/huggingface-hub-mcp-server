@@ -28,6 +28,7 @@ import type { AnyToolDefinition } from '@cyanheads/mcp-ts-core/tools';
 import { afterEach, beforeEach, expect, vi } from 'vitest';
 
 const HUB_ORIGIN = 'https://huggingface.co';
+const HARDWARE_PATH = '/api/spaces/hardware';
 
 /** One scripted answer. A function sees the request's URL and may decide by it; one that never answers has to end with the request's signal. */
 export type Answer = Response | ((url: URL, signal: AbortSignal) => Promise<Response> | Response);
@@ -37,8 +38,10 @@ export type TagLists = Readonly<Record<string, number | readonly object[]>>;
 
 /** The scripted Hub of a test file. */
 export interface FakeHub {
-  /** Answers GETs of one path, one answer each, in order. */
+  /** Answers GETs of one path on the Hub, or of one full address without its query, one answer each, in order. */
   answer(path: string, ...answers: readonly Answer[]): void;
+  /** Answers every request for the hardware list of Spaces, if any comes, with this body. */
+  answerHardwareList(body: unknown): void;
   /** Answers every request for these tag lists of one repository type. */
   answerTagLists(repoType: 'dataset' | 'model', lists: TagLists): void;
   /** Imports a tool module at the top of a test file, with a service behind it in every test. */
@@ -88,9 +91,10 @@ export function useHub(): FakeHub {
   });
 
   const urls = () => http.calls.map(({ request }) => new URL(request.url));
-  const matches = (request: Request, path: string) => {
+  const matches = (request: Request, address: string) => {
     const url = new URL(request.url);
-    return url.origin === HUB_ORIGIN && url.pathname === path;
+    const { origin, pathname } = new URL(address, HUB_ORIGIN);
+    return url.origin === origin && url.pathname === pathname;
   };
 
   return {
@@ -109,6 +113,14 @@ export function useHub(): FakeHub {
           },
         })),
       );
+    },
+
+    answerHardwareList(body) {
+      http.route({
+        method: 'GET',
+        match: (request) => matches(request, HARDWARE_PATH),
+        respond: () => Response.json(body),
+      });
     },
 
     answerTagLists(repoType, lists) {
@@ -559,8 +571,11 @@ export function shownAs(row: object, labels: Readonly<Record<string, string>>): 
     Object.entries(row).map(([key, value]) => {
       const label = labels[key];
       if (label === undefined) throw new Error(`No label is given for the output field ${key}.`);
+      // The Hub may have cut the list that this counts, so the text gives it as the least there are.
+      const isLeast = key.endsWith('_count') && key.replace(/_count$/, '_may_be_cut') in row;
       if (!Array.isArray(value)) {
-        return [label, key.endsWith('_bytes') ? `${value} bytes` : String(value)];
+        if (key.endsWith('_bytes')) return [label, `${value} bytes`];
+        return [label, isLeast ? `at least ${value}` : String(value)];
       }
       const none = key === 'licenses' ? 'not declared' : 'none';
       return [label, value.length > 0 ? value.join(', ') : none];

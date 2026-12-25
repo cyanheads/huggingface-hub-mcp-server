@@ -1,5 +1,5 @@
 /**
- * @fileoverview Tests for the one call site of huggingface.co, run over a scripted `fetch`: URL building, headers, redirects, the body limit, parsing, every row of the status table, retries and deadlines, pacing, cancellation, and the rule that sends a request again without `HF_TOKEN`. Expected values come from the Services section of docs/design.md.
+ * @fileoverview Tests for the one call site of huggingface.co and its dataset viewer, run over a scripted `fetch`: URL building, headers, redirects, the body limit, parsing, every row of the status table, retries and deadlines, pacing, cancellation, and the rule that sends a request again without `HF_TOKEN`. Expected values come from the Services section of docs/design.md.
  * @module tests/services/huggingface-hub/http.test
  */
 
@@ -18,6 +18,7 @@ import {
 } from '@/services/huggingface-hub/http.js';
 import { ModelSchema } from '@/services/huggingface-hub/schemas.js';
 import type { RepoRef } from '@/services/huggingface-hub/types.js';
+import viewer from '../../fixtures/huggingface-hub/dataset-viewer.json' with { type: 'json' };
 import errors from '../../fixtures/huggingface-hub/errors.json' with { type: 'json' };
 import {
   FAKE_TOKEN,
@@ -1411,5 +1412,129 @@ describe('requests that carry HF_TOKEN', () => {
     });
     expect(everything).toContain('model search');
     expect(everything).not.toContain(FAKE_TOKEN);
+  });
+});
+
+describe('the dataset viewer, a second host', () => {
+  const SIZE: HubRequest = {
+    operation: 'dataset size',
+    quota: 'viewer',
+    segments: ['size'],
+    query: [['dataset', 'example-org/example-data']],
+  };
+  const SIZE_URL = 'https://datasets-server.huggingface.co/size';
+
+  it('is asked at its own address, for JSON, by this server', async () => {
+    hub.on(SIZE_URL, ok);
+    expect(await send(client(), SIZE, asText)).toBe('ok');
+    const [request] = hub.requests;
+    expect(request?.url).toBe(`${SIZE_URL}?dataset=example-org%2Fexample-data`);
+    expect(request?.headers.get('accept')).toBe('application/json');
+    expect(request?.headers.get('user-agent')).toMatch(/^huggingface-hub-mcp-server\/1\.2\.3 /);
+  });
+
+  it('never gets HF_TOKEN, not even one that is accepted and in use, for a reader that asks for it', async () => {
+    const http = client(FAKE_TOKEN);
+    hub.on(WHOAMI, Response.json(UNPRIVILEGED_IDENTITY));
+    hub.on(SEARCH_PATH, Response.json([]));
+    await send(http, SEARCH, asPage);
+    // Twice, since a retry chooses its credentials again.
+    hub.on(SIZE_URL, new Response('', { status: 502 }), Response.json([]));
+    const answer = send(http, SIZE, asPage);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await answer;
+    expect(
+      hub.requests.map(({ authorization, url }) => [new URL(url).host, authorization]),
+    ).toEqual([
+      ['huggingface.co', `Bearer ${FAKE_TOKEN}`],
+      ['huggingface.co', `Bearer ${FAKE_TOKEN}`],
+      ['datasets-server.huggingface.co', undefined],
+      ['datasets-server.huggingface.co', undefined],
+    ]);
+  });
+
+  it('does not even have the token checked', async () => {
+    hub.on(SIZE_URL, Response.json([]));
+    await send(client(FAKE_TOKEN), SIZE, asPage);
+    expect(hub.requests.map(({ authorization, path }) => [path, authorization])).toEqual([
+      ['/size', undefined],
+    ]);
+  });
+
+  it('is followed on its own host, and not to the Hub or anywhere else', async () => {
+    hub.on(SIZE_URL, redirectTo('/size-moved'));
+    hub.on('https://datasets-server.huggingface.co/size-moved', ok);
+    expect(await send(client(), SIZE, asText)).toBe('ok');
+    for (const location of ['https://huggingface.co/size', 'https://elsewhere.example/size']) {
+      hub.on(SIZE_URL, redirectTo(location));
+      const error = await failureOf(send(client(), SIZE, asText));
+      expect(error.data).toEqual({ retryable: false });
+    }
+    expect(new Set(hub.requests.map(({ url }) => new URL(url).host))).toEqual(
+      new Set(['datasets-server.huggingface.co']),
+    );
+  });
+
+  it.each([
+    ['the viewer', SIZE, SIZE_URL, RECORD, RECORD_PATH],
+    ['the Hub', RECORD, RECORD_PATH, SIZE, SIZE_URL],
+  ])('leaves the other host open after a 429 of %s', async (_case, refused, at, other, otherAt) => {
+    const http = client();
+    hub.on(at, new Response('', { status: 429, headers: { ratelimit: '"api";r=0;t=200' } }));
+    const error = await failureOf(send(http, refused, asText));
+    expect(error.data).toEqual({ reason: 'rate_limited', retryAfter: 200 });
+    hub.on(otherAt, ok);
+    expect(await send(http, other, asText)).toBe('ok');
+    // The gate of the host that refused is closed, so nothing more is sent there.
+    const held = await failureOf(send(http, refused, asText));
+    expect(held.data).toMatchObject({ reason: 'rate_limited' });
+    expect(hub.requests).toHaveLength(2);
+  });
+
+  it('is paced apart from the Hub, 60 requests in 30 seconds', async () => {
+    const http = client();
+    hub.on(SIZE_URL, ...times(60, ok));
+    for (let sent = 0; sent < 60; sent += 1) await send(http, SIZE, asText);
+    const error = await failureOf(send(http, SIZE, asText));
+    expect(error.data).toEqual({ reason: 'rate_limited', retryAfter: 30 });
+    hub.on(RECORD_PATH, ok);
+    expect(await send(http, RECORD, asText)).toBe('ok');
+  });
+
+  it.each(Object.entries(viewer.refused))(
+    'is told apart by its own code when it refuses: %s',
+    async (_case, { body, headers, status }) => {
+      hub.on(SIZE_URL, Response.json(body, { headers, status }));
+      const error = await failureOf(send(client(), SIZE, asText));
+      expect(error.data).toEqual({
+        reason: 'viewer_refused',
+        retryable: false,
+        viewerCode: headers['x-error-code'],
+      });
+      // One request: a second attempt would get the same answer.
+      expect(hub.requests).toHaveLength(1);
+      expect(error.message).not.toContain(body.error);
+    },
+  );
+
+  it.each([
+    ['its check with the Hub failed', 500, 'AuthCheckHubRequestError'],
+    ['it failed in an unforeseen way', 500, 'UnexpectedApiError'],
+    ['it gives no code', 503, undefined],
+  ])('is asked again when %s', async (_case, status, code) => {
+    const headers = code === undefined ? {} : { 'x-error-code': code };
+    hub.on(SIZE_URL, new Response('', { status, headers }), ok);
+    const answer = send(client(), SIZE, asText);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await answer).toBe('ok');
+  });
+
+  it('writes none of its refusals to the error log', async () => {
+    const logged = vi.spyOn(logger, 'error');
+    const { body, headers, status } = viewer.refused.fileSystem;
+    hub.on(SIZE_URL, Response.json(body, { headers, status }));
+    await failureOf(send(client(), SIZE, asText));
+    expect(logged).not.toHaveBeenCalled();
+    logged.mockRestore();
   });
 });

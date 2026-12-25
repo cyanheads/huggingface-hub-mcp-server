@@ -18,6 +18,18 @@ export const EXAMPLE_CALLS = {
   hfhub_lookup_vocabulary: { repo_type: 'dataset', kind: 'license', limit: 2 },
 } as const satisfies Record<string, Readonly<Record<string, unknown>>>;
 
+/** Calls of hfhub_get_repo that read what a model does not have. */
+export const RECORD_CALLS = {
+  dataset: {
+    repo_type: 'dataset',
+    repo_id: 'example-org/example-dataset',
+    dataset_structure: true,
+    config: 'cola',
+    config_limit: 2,
+  },
+  space: { repo_type: 'space', repo_id: 'example-org/example-space' },
+} as const;
+
 /** Name of a tool of this server. */
 export type ToolName = keyof typeof EXAMPLE_CALLS;
 

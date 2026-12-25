@@ -1,5 +1,5 @@
 /**
- * @fileoverview hfhub_get_repo: one repository's record, with the Hub's security scan and benchmark scores on request.
+ * @fileoverview hfhub_get_repo: one repository's record, with the Hub's security scan, benchmark scores, and a dataset's structure on request, and what a Space costs to run.
  * @module mcp-server/tools/definitions/get-repo.tool
  */
 
@@ -10,14 +10,30 @@ import { getHubService } from '@/services/huggingface-hub/hub-service.js';
 import { parseRepoId } from '@/services/huggingface-hub/identifiers.js';
 import { isGated } from '@/services/huggingface-hub/normalize.js';
 import { plainValue } from '@/services/huggingface-hub/plain-text.js';
-import type { RepoRef } from '@/services/huggingface-hub/types.js';
+import { HUB_LINK_CAP, type RepoRef } from '@/services/huggingface-hub/types.js';
 import { countLimit } from '../count-limit.js';
+import {
+  configurationLines,
+  readStructure,
+  structureLines,
+  structureOutput,
+} from '../dataset-structure.js';
 import {
   evaluationOutput,
   evaluationResultLines,
   leaderboardLines,
   readEvaluation,
 } from '../evaluation.js';
+import {
+  languageFields,
+  languagesCountOutput,
+  linkFields,
+  linkLimitsOutput,
+  longListsNotice,
+  RECORD_LIST_ITEMS,
+  shortenLists,
+  tagsBesideLanguages,
+} from '../long-lists.js';
 import { joinNotices } from '../notices.js';
 import { readOptional } from '../optional-read.js';
 import {
@@ -32,6 +48,7 @@ import {
 } from '../render.js';
 import {
   activityOutput,
+  blankToUndefined,
   downloadOutput,
   MAX_CHARS,
   optionalFlag,
@@ -40,6 +57,7 @@ import {
   repoOutput,
   repoTypeInput,
 } from '../schema-helpers.js';
+import { hardwareLine, hardwareOutput, readHardware } from '../space-hardware.js';
 
 /** A named group of field lines. Undefined when none of its fields has a value. */
 function group(title: string, ...lines: readonly string[]): string | undefined {
@@ -50,11 +68,14 @@ function group(title: string, ...lines: readonly string[]): string | undefined {
 export const getRepo = tool('hfhub_get_repo', {
   title: 'Get Hub repository',
   description:
-    "Read one public model, dataset, or Space on the Hugging Face Hub: declared license and its link, current commit, size, likes, papers, and every tag. Models and datasets add gating, downloads, and languages. Models also add task, library, parameter counts, base models, a newer version the author names, training datasets, counts of derived models, and the hosted APIs that serve the model. Datasets also add tasks, row-count bucket, modalities, and formats. Spaces add SDK and version, entry file, hardware, running state, app URL, and linked models and datasets. Set security_scan to true to include files the Hub's malware and pickle scanners flagged, and evaluation_results to true for the benchmark scores of a model or the leaderboard of a benchmark dataset. An old or re-cased ID resolves to the current one. Read the README with hfhub_read_card, a license or configuration file with hfhub_read_file, and list files with hfhub_list_files.",
+    "Read one public model, dataset, or Space on the Hugging Face Hub: declared license and its link, current commit, size, likes, papers, and tags. Models and datasets add gating, downloads, and languages. Models also add task, library, parameter counts, base models, a newer version the author names, training datasets, counts of derived models, and the hosted APIs that serve the model. Datasets also add tasks, row-count bucket, modalities, and formats. Spaces add SDK and version, entry file, running state, app URL, linked models and datasets, and hardware with its specifications, price, and sleep time. Set security_scan to true to include files the Hub's malware and pickle scanners flagged, and evaluation_results to true for the benchmark scores of a model or the leaderboard of a benchmark dataset. For a dataset, set dataset_structure to true for its configurations, splits, and row counts, and config to one configuration for its columns and their types; both come from the Hub's dataset viewer. Languages, linked models, and linked datasets can run to hundreds, so each shows its first 50 values unless full_lists is true. An old or re-cased ID resolves to the current one. Read the README with hfhub_read_card, a license or configuration file with hfhub_read_file, and list files with hfhub_list_files.",
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     repo_type: repoTypeInput,
     repo_id: repoIdInput,
+    full_lists: optionalFlag(z.boolean().default(false)).describe(
+      `Give languages, models, and datasets whole instead of their first ${RECORD_LIST_ITEMS} values. A list can hold thousands. For a Space it cannot go past the ${HUB_LINK_CAP} models and ${HUB_LINK_CAP} datasets the Hub gives.`,
+    ),
     security_scan: optionalFlag(z.boolean().default(false)).describe(
       "Also read the Hub's malware and pickle scan of the current commit. Takes about a second more, so ask for it only when it matters.",
     ),
@@ -66,6 +87,18 @@ export const getRepo = tool('hfhub_get_repo', {
     ),
     leaderboard_task: optionalText(MAX_CHARS.filterValue, plainValue).describe(
       "Datasets only: the task whose leaderboard to read, exactly as the dataset's eval.yaml or a model's evaluation_results give it. Works without evaluation_results. Omit to let the Hub choose the task.",
+    ),
+    dataset_structure: optionalFlag(z.boolean().default(false)).describe(
+      "Datasets only: also read the configurations (subsets) and splits with their row counts, and the columns when there is only one configuration. They come from the Hub's dataset viewer, which refuses gated datasets and cannot process every other one.",
+    ),
+    // Not rewritten as plain text, since the viewer takes a name only as it lists it.
+    config: z
+      .preprocess(blankToUndefined, z.string().max(MAX_CHARS.filterValue).optional())
+      .describe(
+        'Datasets only: one configuration whose splits, columns, and column types to read, named exactly as dataset_structure lists it, including case. Works without dataset_structure.',
+      ),
+    config_limit: countLimit(undefined, 25).describe(
+      'Configurations to list with dataset_structure, and names of failed and of pending ones. total_count, failed_count, and pending_count say how many there are.',
     ),
   }),
   output: z.object({
@@ -205,7 +238,12 @@ export const getRepo = tool('hfhub_get_repo', {
     subtasks: z.array(z.string()).optional().describe('Finer tasks of the dataset.'),
     modalities: z.array(z.string()).optional().describe('Kinds of data in the dataset.'),
     formats: z.array(z.string()).optional().describe('File formats of the dataset.'),
-    size_category: z.string().optional().describe('Bucket for the number of rows in the dataset.'),
+    size_category: z
+      .string()
+      .optional()
+      .describe(
+        'Bucket for the number of rows in the dataset. dataset_structure reads the row counts.',
+      ),
     main_branch_bytes: z
       .number()
       .optional()
@@ -223,20 +261,39 @@ export const getRepo = tool('hfhub_get_repo', {
         'Running state of the Space as the Hub reports it, such as RUNNING, SLEEPING, PAUSED, or RUNTIME_ERROR.',
       ),
     hardware: z.string().optional().describe('Hardware the Space is set to run on.'),
+    ...hardwareOutput,
     app_url: z.string().optional().describe('Address the Space is served at.'),
-    models: z.array(z.string()).optional().describe('IDs of every model the Space links.'),
-    datasets: z.array(z.string()).optional().describe('IDs of every dataset the Space links.'),
+    models: z
+      .array(z.string())
+      .optional()
+      .describe(
+        `IDs of the models the Space links, the first ${RECORD_LIST_ITEMS} unless full_lists is true.`,
+      ),
+    datasets: z
+      .array(z.string())
+      .optional()
+      .describe(
+        `IDs of the datasets the Space links, the first ${RECORD_LIST_ITEMS} unless full_lists is true.`,
+      ),
+    ...linkLimitsOutput,
     languages: z
       .array(z.string())
       .optional()
-      .describe('Language codes of a model or dataset. Empty when none is declared.'),
+      .describe(
+        `Language codes of a model or dataset, the first ${RECORD_LIST_ITEMS} unless full_lists is true. Empty when none is declared.`,
+      ),
+    ...languagesCountOutput,
     arxiv_ids: z.array(z.string()).describe('arXiv IDs of the papers it is tagged with.'),
     dois: z.array(z.string()).describe('DOIs it is tagged with.'),
-    tags: z.array(z.string()).describe('Every tag, unmodified.'),
+    tags: z
+      .array(z.string())
+      .describe(
+        'Every tag, unmodified, except those that repeat languages: language:xx, and the bare code on a model.',
+      ),
     unlisted_card_keys: z
       .array(z.string())
       .describe(
-        'Keys of the README metadata block that no field here and no tag shows. Read their values in section 0 of hfhub_read_card.',
+        'Keys of the README metadata block that no field here and no tag shows, models or datasets among them when the card declares more than the Hub gives. Read their values in section 0 of hfhub_read_card.',
       ),
     security_scan: z
       .object({
@@ -261,17 +318,20 @@ export const getRepo = tool('hfhub_get_repo', {
       .optional()
       .describe('Present when security_scan was true and the scan could be read.'),
     ...evaluationOutput,
+    ...structureOutput,
   }),
   enrichment: {
     truncated: z
       .boolean()
       .optional()
-      .describe('True when evaluation_limit left scores out. Absent otherwise.'),
+      .describe(
+        'True when evaluation_limit left scores out or config_limit left configurations out. Absent otherwise.',
+      ),
     notice: z
       .string()
       .optional()
       .describe(
-        'What a missing or custom license, a gated repository, or a newer version means for the next step, how far scores can be relied on, which of them are not shown and why, or that a part you asked for could not be read.',
+        'What a missing or custom license, a gated repository, or a newer version means for the next step, which lists are shown in part or may be cut, how far scores and row counts can be relied on, which of them are not shown and why, or that a part you asked for, or the price of the hardware of a Space, could not be read.',
       ),
   },
   enrichmentTrailer: { truncated: { label: 'Truncated' } },
@@ -317,14 +377,17 @@ export const getRepo = tool('hfhub_get_repo', {
     const service = getHubService();
     const repo: RepoRef = { type: input.repo_type, id: id.value };
     const recordRead = service.getRepo(repo, ctx);
-    const [record, scan, evaluation] = await Promise.all([
+    const [record, scan, evaluation, hardware, structure] = await Promise.all([
       recordRead,
       input.security_scan
         ? readOptional(() => service.getSecurityScan(repo, ctx), ctx.signal)
         : undefined,
       readEvaluation(input, repo, recordRead, ctx),
+      readHardware(recordRead, ctx),
+      readStructure(input, repo.type, recordRead, ctx),
     ]);
 
+    const shown = input.full_lists ? record : shortenLists(record, RECORD_LIST_ITEMS);
     const notice = joinNotices(
       record.licenses.length === 0 &&
         'The author declared no license. The README may state terms in prose: read it with hfhub_read_card.',
@@ -332,18 +395,28 @@ export const getRepo = tool('hfhub_get_repo', {
         `The license is "other": the terms are the author's own. See license_name and license_link, and read a license file in this repository with hfhub_read_file.`,
       isGated(record.gated) &&
         'This repository is gated. Its metadata, README, and file list are readable here; its other files and its branches and tags are not, and need approval on huggingface.co.',
+      longListsNotice(shown),
       input.security_scan &&
         scan === undefined &&
         'The security scan could not be read. Call hfhub_get_repo again to retry.',
       evaluation.notice,
+      hardware.notice,
+      structure.notice,
       // Last, because the fragments before it speak of this repository and this one names another.
       record.newer_version !== undefined &&
         `The author names ${escapeMarkdownInline(record.newer_version)} as a newer version of this model. To see whether another follows it, call hfhub_get_repo with that ID.`,
     );
     if (notice) ctx.enrich.notice(notice);
-    if (evaluation.isCut) ctx.enrich({ truncated: true });
+    if (evaluation.isCut || structure.isCut) ctx.enrich({ truncated: true });
 
-    return { ...record, ...(scan && { security_scan: scan }), ...evaluation.fields };
+    return {
+      ...shown,
+      tags: tagsBesideLanguages(record),
+      ...(scan && { security_scan: scan }),
+      ...evaluation.fields,
+      ...hardware.fields,
+      ...structure.fields,
+    };
   },
 
   format: (result) => [
@@ -416,15 +489,15 @@ export const getRepo = tool('hfhub_get_repo', {
             'Derived models': result.derived_model_counts?.map(
               ({ count, relation }) => `${relation} ${count}`,
             ),
-            Models: result.models,
-            Datasets: result.datasets,
+            ...linkFields(result),
           }),
           fieldLine({
-            Languages: result.languages,
+            ...languageFields(result),
             'arXiv IDs': result.arxiv_ids,
             DOIs: result.dois,
           }),
         ),
+        group('Hardware and billing', hardwareLine(result)),
         result.inference_providers &&
           group(
             'Inference providers',
@@ -459,6 +532,10 @@ export const getRepo = tool('hfhub_get_repo', {
         result.evaluation_results &&
           group('Evaluation results', ...evaluationResultLines(result.evaluation_results)),
         result.leaderboard && group('Leaderboard', ...leaderboardLines(result.leaderboard)),
+        result.dataset_structure &&
+          group('Dataset structure', ...structureLines(result.dataset_structure)),
+        result.config_details &&
+          group('Configuration details', ...configurationLines(result.config_details)),
       ),
     },
   ],

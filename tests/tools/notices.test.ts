@@ -284,15 +284,41 @@ describe('searchNotice', () => {
     ],
     [
       { uses_model: 'a/b' },
-      'Rows cover one spelling of uses_model. A Space can link a repository by its current ID or a former one, so search the other spellings too for a complete list.',
+      'Rows cover one spelling of uses_model. A Space can link a repository by its current ID or a former one, so search the other spellings too. The Hub searches only the first 200 linked models of a Space, so one that links more can be missing.',
+    ],
+    [
+      { uses_dataset: 'c/d' },
+      'Rows cover one spelling of uses_dataset. A Space can link a repository by its current ID or a former one, so search the other spellings too. The Hub searches only the first 200 linked datasets of a Space, so one that links more can be missing.',
     ],
     [
       { uses_model: 'a/b', uses_dataset: 'c/d' },
-      'Rows cover one spelling of uses_model and uses_dataset. A Space can link a repository by its current ID or a former one, so search the other spellings too for a complete list.',
+      'Rows cover one spelling of uses_model and uses_dataset. A Space can link a repository by its current ID or a former one, so search the other spellings too. The Hub searches only the first 200 linked models and the first 200 linked datasets of a Space, so one that links more can be missing.',
     ],
   ])('says on the first page that rows cover one spelling of an ID: %j', (input, text) => {
     expect(noticeOf({ ...FILLED, input })).toBe(text);
     expect(noticeOf({ ...FILLED, input: { ...input, cursor: 'c' } })).toBeUndefined();
+  });
+
+  it.each<[SearchOutcome['input'], NameChecks, string]>([
+    [
+      { uses_model: 'a/b' },
+      { uses_model: { status: 'exact', sent: 'a/b' } },
+      'A Space can link a repository by a former ID, so try that spelling too. The Hub searches only the first 200 linked models of a Space, so one that links more can be missing.',
+    ],
+    [
+      { uses_dataset: 'a/b' },
+      { uses_dataset: { status: 'missing', sent: 'a/b' } },
+      'The Hub has no public dataset "a/b", so check the spelling of uses_dataset, unless the dataset was deleted or made private: links to it still match. The Hub searches only the first 200 linked datasets of a Space, so one that links more can be missing.',
+    ],
+    [
+      { uses_model: 'a/b', uses_dataset: 'c/d', tags: ['t'] },
+      {},
+      'The Hub searches only the first 200 linked models and the first 200 linked datasets of a Space, so one that links more can be missing. tags must match exactly, including case.',
+    ],
+  ])('says that links the Hub cut can be why %j matched nothing', (input, names, text) => {
+    expect(noticeOf({ noun: 'Spaces', input, names })).toBe(`No Spaces matched. ${text}`);
+    const later = noticeOf({ noun: 'Spaces', input: { ...input, cursor: 'c' }, names });
+    expect(later).toBe('This page is empty: the previous page was the last.');
   });
 
   describe('about a name that was looked up', () => {

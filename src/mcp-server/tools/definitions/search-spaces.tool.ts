@@ -8,9 +8,16 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import { getHubService } from '@/services/huggingface-hub/hub-service.js';
 import { parseRepoId } from '@/services/huggingface-hub/identifiers.js';
-import { SPACE_SDKS, SPACE_SORTS, type SpaceSearch } from '@/services/huggingface-hub/types.js';
+import { hasLetterOrDigit } from '@/services/huggingface-hub/plain-text.js';
+import {
+  HUB_LINK_CAP,
+  SPACE_SDKS,
+  SPACE_SORTS,
+  type SpaceSearch,
+} from '@/services/huggingface-hub/types.js';
 import { applyCountLimit, countLimit, HUB_PAGE_CAP } from '../count-limit.js';
 import { hubCursor } from '../cursor.js';
+import { linkFields, linkLimitsOutput, ROW_LIST_ITEMS, shortenLists } from '../long-lists.js';
 import { checkNames } from '../name-checks.js';
 import { listFilters, searchEnrichment, searchNotice, searchTrailer } from '../notices.js';
 import {
@@ -37,8 +44,7 @@ const TOOL = 'hfhub_search_spaces';
 
 export const searchSpaces = tool(TOOL, {
   title: 'Search Hub Spaces',
-  description:
-    'Search public Spaces, the demo apps hosted on the Hugging Face Hub, by SDK, author, tag, or the model or dataset they use. Filters combine with AND. The query matches words in repository IDs, not titles or descriptions. Each row gives the title, short description, SDK, running state, declared license, linked models and datasets, and likes. Spaces have no download counts, and the Hub cannot filter them by license. The Hub reports no match total; next_cursor means more follow. Open one Space with hfhub_get_repo.',
+  description: `Search public Spaces, the demo apps hosted on the Hugging Face Hub, by SDK, author, tag, or the model or dataset they use. Filters combine with AND. The query matches words in repository IDs, not titles or descriptions. Each row gives the title, short description, SDK, running state, declared license, linked models and datasets, and likes. A row shows the first ${ROW_LIST_ITEMS} linked models and the first ${ROW_LIST_ITEMS} linked datasets; for the rest, call hfhub_get_repo with full_lists. Spaces have no download counts, and the Hub cannot filter them by license. The Hub reports no match total; next_cursor means more follow. Open one Space with hfhub_get_repo.`,
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     query: queryInput,
@@ -47,10 +53,10 @@ export const searchSpaces = tool(TOOL, {
       .preprocess(foldEnum(SPACE_SDKS), z.enum(SPACE_SDKS).optional())
       .describe('SDK the Space is built on.'),
     uses_model: optionalText(MAX_CHARS.id).describe(
-      'ID of a model the Space links. Matches only the spelling the Space lists: gpt2 and openai-community/gpt2 find different Spaces.',
+      `ID of a model the Space links. Matches only the spelling the Space lists: gpt2 and openai-community/gpt2 find different Spaces. The Hub searches only the first ${HUB_LINK_CAP} linked models of a Space, so one that links more can be missing.`,
     ),
     uses_dataset: optionalText(MAX_CHARS.id).describe(
-      'ID of a dataset the Space links, in the spelling the Space lists.',
+      `ID of a dataset the Space links, in the spelling the Space lists. The Hub searches only the first ${HUB_LINK_CAP} linked datasets of a Space, so one that links more can be missing.`,
     ),
     tags: tagsInput.describe(
       'Other tags a Space must carry, up to 10, each exactly as a record shows it. mcp-server finds Spaces that expose an MCP server.',
@@ -78,10 +84,13 @@ export const searchSpaces = tool(TOOL, {
               .describe(
                 'Running state as the Hub reports it, such as RUNNING, SLEEPING, PAUSED, or RUNTIME_ERROR.',
               ),
-            models: z.array(z.string()).describe('IDs of every model it links. Empty when none.'),
+            models: z
+              .array(z.string())
+              .describe(`IDs of the first ${ROW_LIST_ITEMS} models it links. Empty when none.`),
             datasets: z
               .array(z.string())
-              .describe('IDs of every dataset it links. Empty when none.'),
+              .describe(`IDs of the first ${ROW_LIST_ITEMS} datasets it links. Empty when none.`),
+            ...linkLimitsOutput,
             ...activityOutput,
           })
           .describe('One Space.'),
@@ -92,6 +101,13 @@ export const searchSpaces = tool(TOOL, {
   enrichment: searchEnrichment,
   enrichmentTrailer: searchTrailer,
   errors: [
+    {
+      reason: 'invalid_query',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'query has no letter or digit',
+      recovery:
+        'Pass a word from the repository ID as query, or omit query to search with the other filters alone, then call hfhub_search_spaces again.',
+    },
     {
       reason: 'invalid_repo_id',
       code: JsonRpcErrorCode.ValidationError,
@@ -119,6 +135,9 @@ export const searchSpaces = tool(TOOL, {
 
   async handler(input, ctx) {
     ctx.enrich({ appliedSort: input.sort, appliedFilters: [] });
+    if (input.query !== undefined && !hasLetterOrDigit(input.query)) {
+      throw ctx.fail('invalid_query', 'query has no letter or digit to match in a repository ID.');
+    }
     const usesModel =
       input.uses_model === undefined ? undefined : parseRepoId('model', input.uses_model);
     if (usesModel?.ok === false) {
@@ -177,7 +196,7 @@ export const searchSpaces = tool(TOOL, {
     if (notice) ctx.enrich.notice(notice);
 
     return {
-      spaces: page.rows,
+      spaces: page.rows.map((space) => shortenLists(space, ROW_LIST_ITEMS)),
       ...(page.hubCursor !== undefined && { next_cursor: cursors.write(page.hubCursor) }),
     };
   },
@@ -196,7 +215,7 @@ export const searchSpaces = tool(TOOL, {
               State: space.runtime_stage,
               License: licenseField(space.licenses),
             }),
-            fieldLine({ Models: space.models, Datasets: space.datasets }),
+            fieldLine(linkFields(space)),
             fieldLine(activityFields(space)),
           ),
         ),

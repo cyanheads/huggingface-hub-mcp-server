@@ -18,7 +18,11 @@ import { searchDatasets } from '@/mcp-server/tools/definitions/search-datasets.t
 import { searchModels } from '@/mcp-server/tools/definitions/search-models.tool.js';
 import { searchSpaces } from '@/mcp-server/tools/definitions/search-spaces.tool.js';
 import { disposeHubService, initHubService } from '@/services/huggingface-hub/hub-service.js';
-import { EXAMPLE_CALLS, type ToolName } from '../fixtures/huggingface-hub/example-calls.js';
+import {
+  EXAMPLE_CALLS,
+  RECORD_CALLS,
+  type ToolName,
+} from '../fixtures/huggingface-hub/example-calls.js';
 import '../helpers/stand-in-hub.js';
 import { callTool, readMarkdown } from '../helpers/tool-harness.js';
 
@@ -190,5 +194,27 @@ describe.each(Object.entries(TOOLS) as [ToolName, Expected][])('%s', (name, expe
       .flatMap((line) => [line.text, ...Object.values(line.fields), ...line.codes])
       .join('\n');
     for (const value of shown) expect(text).toContain(value);
+  });
+});
+
+describe('hfhub_get_repo, on what a model does not have', () => {
+  it('reads the structure of a dataset from the dataset viewer', async () => {
+    const { blocks, data } = await callTool(getRepo, RECORD_CALLS.dataset);
+    expect(data).toMatchObject({
+      truncated: true,
+      dataset_structure: { total_count: 3, row_count: 443_753 },
+      config_details: { name: 'cola', class_labels: [{ names: ['unacceptable', 'acceptable'] }] },
+    });
+    expect(data.dataset_structure?.configurations).toHaveLength(2);
+    expect(blocks[0]).toContain('0: unacceptable; 1: acceptable');
+  });
+
+  it('reads the hardware of a Space', async () => {
+    const { blocks, data } = await callTool(getRepo, RECORD_CALLS.space);
+    expect(data).toMatchObject({
+      hardware_details: { label: 'ZeroGPU', usd_per_minute: 0 },
+      sleep_after_seconds: 172_800,
+    });
+    expect(blocks[0]).toContain('**Hardware label:** ZeroGPU');
   });
 });

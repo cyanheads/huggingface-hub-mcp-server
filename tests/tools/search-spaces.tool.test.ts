@@ -34,6 +34,8 @@ const strict = await hub.load(importTool, { clampLimits: false });
 
 /** Recovery texts, word for word from docs/design.md. */
 const RECOVERY = {
+  invalid_query:
+    'Pass a word from the repository ID as query, or omit query to search with the other filters alone, then call hfhub_search_spaces again.',
   invalid_repo_id:
     'Pass uses_model as hfhub_search_models returns repo_id, and uses_dataset as hfhub_search_datasets returns it.',
   invalid_cursor:
@@ -56,7 +58,13 @@ const LABELS = {
   runtime_stage: 'State',
   licenses: 'License',
   models: 'Models',
+  models_count: 'Models in all',
+  models_declared_count: 'Models on the card',
+  models_may_be_cut: 'Model list may be cut',
   datasets: 'Datasets',
+  datasets_count: 'Datasets in all',
+  datasets_declared_count: 'Datasets on the card',
+  datasets_may_be_cut: 'Dataset list may be cut',
   likes: 'Likes',
   trending_score: 'Trending score',
   created_at: 'Created',
@@ -68,6 +76,9 @@ const shown = ({ repo_id, ...fields }: { repo_id: string }) => ({
   fields: shownAs(fields, LABELS),
   prose: [],
 });
+
+const ids = (count: number, name = 'model') =>
+  Array.from({ length: count }, (_, index) => `example-org/${name}-${index}`);
 
 /** Runs a search that matches one Space, and gives back what it sent. */
 async function searchFor(args: Record<string, unknown>) {
@@ -94,7 +105,7 @@ describe('definition', () => {
       name: 'hfhub_search_spaces',
       title: 'Search Hub Spaces',
       description:
-        'Search public Spaces, the demo apps hosted on the Hugging Face Hub, by SDK, author, tag, or the model or dataset they use. Filters combine with AND. The query matches words in repository IDs, not titles or descriptions. Each row gives the title, short description, SDK, running state, declared license, linked models and datasets, and likes. Spaces have no download counts, and the Hub cannot filter them by license. The Hub reports no match total; next_cursor means more follow. Open one Space with hfhub_get_repo.',
+        'Search public Spaces, the demo apps hosted on the Hugging Face Hub, by SDK, author, tag, or the model or dataset they use. Filters combine with AND. The query matches words in repository IDs, not titles or descriptions. Each row gives the title, short description, SDK, running state, declared license, linked models and datasets, and likes. A row shows the first 10 linked models and the first 10 linked datasets; for the rest, call hfhub_get_repo with full_lists. Spaces have no download counts, and the Hub cannot filter them by license. The Hub reports no match total; next_cursor means more follow. Open one Space with hfhub_get_repo.',
       annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     });
   });
@@ -351,12 +362,92 @@ describe('rows', () => {
     expect(content.rows).toEqual(data.spaces.map(shown));
   });
 
-  it('shows every model of a Space that links hundreds', async () => {
-    const models = Array.from({ length: 200 }, (_, index) => `example-org/model-${index}`);
-    hub.answer(PATH, json([{ id: 'a/b', models }]));
+  it('shows 10 linked models and 10 linked datasets whole, with no count', async () => {
+    const [models, datasets] = [ids(10), ids(10, 'data')];
+    hub.answer(PATH, json([{ id: 'a/b', models, datasets, cardData: { models, datasets } }]));
     const { content, data } = await callList(searchSpaces);
-    expect(data.spaces[0]?.models).toEqual(models);
-    expect(content.rows[0]?.fields.Models).toBe(models.join(', '));
+    expect(data.spaces).toStrictEqual([{ repo_id: 'a/b', licenses: [], models, datasets }]);
+    expect(content.rows[0]?.fields).toEqual({
+      License: 'not declared',
+      Models: models.join(', '),
+      Datasets: datasets.join(', '),
+    });
+  });
+
+  it('shows the first 10 linked models and datasets of each Space, and what is known of the rest', async () => {
+    hub.answer(
+      PATH,
+      json([
+        { id: 'a/counted', models: ids(11), datasets: ids(199, 'data') },
+        {
+          id: 'a/declared',
+          models: ids(200),
+          datasets: ids(3, 'data'),
+          cardData: { models: [...ids(359), ...ids(4)], datasets: ids(3, 'data') },
+        },
+        { id: 'a/undeclared', datasets: ids(200, 'data') },
+      ]),
+    );
+    const { content, data } = await callList(searchSpaces);
+    expect(data.spaces).toStrictEqual([
+      {
+        repo_id: 'a/counted',
+        licenses: [],
+        models: ids(10),
+        models_count: 11,
+        datasets: ids(10, 'data'),
+        datasets_count: 199,
+      },
+      {
+        repo_id: 'a/declared',
+        licenses: [],
+        models: ids(10),
+        models_count: 200,
+        models_may_be_cut: true,
+        models_declared_count: 359,
+        datasets: ids(3, 'data'),
+      },
+      {
+        repo_id: 'a/undeclared',
+        licenses: [],
+        models: [],
+        datasets: ids(10, 'data'),
+        datasets_count: 200,
+        datasets_may_be_cut: true,
+      },
+    ]);
+    expect(content.rows.map(({ fields }) => fields)).toEqual([
+      {
+        License: 'not declared',
+        Models: ids(10).join(', '),
+        'Models in all': '11',
+        Datasets: ids(10, 'data').join(', '),
+        'Datasets in all': '199',
+      },
+      {
+        License: 'not declared',
+        Models: ids(10).join(', '),
+        'Models in all': 'at least 200',
+        'Models on the card': '359',
+        'Model list may be cut': 'true',
+        Datasets: ids(3, 'data').join(', '),
+      },
+      {
+        License: 'not declared',
+        Models: 'none',
+        Datasets: ids(10, 'data').join(', '),
+        'Datasets in all': 'at least 200',
+        'Dataset list may be cut': 'true',
+      },
+    ]);
+  });
+
+  it('shows the same part of a list when a page comes from the cache', async () => {
+    hub.answer(PATH, json([{ id: 'a/b', models: ids(200) }]));
+    const [first, second] = [await callList(searchSpaces), await callList(searchSpaces)];
+    expect(first.data.spaces[0]).toMatchObject({ models: ids(10), models_count: 200 });
+    expect(second.data).toEqual(first.data);
+    expect(hub.requests()).toHaveLength(1);
   });
 
   it('leaves out what the Hub leaves out, and reports a missing list as empty', async () => {
@@ -382,9 +473,11 @@ describe('rows', () => {
           id: HOSTILE_LINE,
           sdk: HOSTILE_TEXT,
           runtime: { stage: HOSTILE_TEXT },
-          models: [HOSTILE_TEXT, 'x'],
-          datasets: [HOSTILE_LINE, HOSTILE_TEXT],
+          models: [HOSTILE_TEXT, ...ids(199)],
+          datasets: [HOSTILE_LINE, HOSTILE_TEXT, ...ids(198)],
           cardData: {
+            models: [HOSTILE_TEXT, ...ids(200)],
+            datasets: [HOSTILE_LINE, HOSTILE_TEXT, ...ids(199)],
             title: HOSTILE_TEXT,
             short_description: HOSTILE_TEXT,
             license: [HOSTILE_TEXT, 'mit'],
@@ -406,7 +499,8 @@ describe('rows', () => {
       repo_id: HOSTILE_LINE,
       title: HOSTILE_TEXT,
       licenses: [HOSTILE_TEXT, 'mit'],
-      datasets: [HOSTILE_LINE, HOSTILE_TEXT],
+      models: [HOSTILE_TEXT, ...ids(9)],
+      datasets: [HOSTILE_LINE, HOSTILE_TEXT, ...ids(8)],
     });
     expect(content.rows).toEqual(data.spaces.map(shown));
   });
@@ -579,7 +673,7 @@ describe('notice', () => {
       },
     );
     expect(data.notice).toBe(
-      "No Spaces matched. The Hub's current ID for this model is Qwen/Qwen2.5-7B-Instruct; search again with uses_model set to it.",
+      "No Spaces matched. The Hub's current ID for this model is Qwen/Qwen2.5-7B-Instruct; search again with uses_model set to it. The Hub searches only the first 200 linked models of a Space, so one that links more can be missing.",
     );
     expect(data.appliedFilters).toEqual(['uses_model=qwen/qwen2.5-7b-instruct']);
   });
@@ -602,19 +696,25 @@ describe('notice', () => {
         "The Hub's current name for this account is Qwen; search again with author set to it.",
         'The Hub has no public dataset "example-org/data", so check the spelling of uses_dataset, unless the dataset was deleted or made private: links to it still match.',
         'A Space can link a repository by a former ID, so try that spelling too.',
+        'The Hub searches only the first 200 linked models and the first 200 linked datasets of a Space, so one that links more can be missing.',
         'Filters combine with AND; drop one and search again.',
       ].join(' '),
     );
   });
 
   it.each([
-    [{ uses_model: 'THUDM/chatglm3-6b' }, 'uses_model'],
-    [{ uses_model: 'a/b', uses_dataset: 'squad' }, 'uses_model and uses_dataset'],
-  ])('says that the rows for %j cover one spelling, former or current', async (args, inputs) => {
+    [{ uses_model: 'THUDM/chatglm3-6b' }, 'uses_model', 'linked models'],
+    [{ uses_dataset: 'squad' }, 'uses_dataset', 'linked datasets'],
+    [
+      { uses_model: 'a/b', uses_dataset: 'squad' },
+      'uses_model and uses_dataset',
+      'linked models and the first 200 linked datasets',
+    ],
+  ])('says what the rows for %j can miss', async (args, inputs, links) => {
     const { data } = await searchFor(args);
     expect(data.spaces).toHaveLength(1);
     expect(data.notice).toBe(
-      `Rows cover one spelling of ${inputs}. A Space can link a repository by its current ID or a former one, so search the other spellings too for a complete list.`,
+      `Rows cover one spelling of ${inputs}. A Space can link a repository by its current ID or a former one, so search the other spellings too. The Hub searches only the first 200 ${links} of a Space, so one that links more can be missing.`,
     );
     expect(hub.requests()).toHaveLength(1);
   });
@@ -626,6 +726,22 @@ describe('notice', () => {
 });
 
 describe('failures', () => {
+  it.each([
+    { query: '---' },
+    { query: '\u2013' },
+    { query: '/', author: 'openai', sdk: 'gradio' },
+    { query: '\ud83e\udd17', cursor: 'garbage', uses_model: 'not a repo' },
+  ])('gives invalid_query for %j, without a request', async (args) => {
+    expectFailure(await failTool(searchSpaces, args), refused('invalid_query'));
+    expect(hub.requests()).toEqual([]);
+  });
+
+  it.each(['chat -', 'C++'])('searches for %j, which has a letter', async (query) => {
+    const { data, sent } = await searchFor({ query });
+    expect(sent).toEqual([`search=${query}`]);
+    expect(data.appliedFilters).toEqual([`query=${query}`]);
+  });
+
   it.each([
     { uses_model: 'not a repo' },
     { uses_model: 'https://huggingface.co/datasets/rajpurkar/squad' },

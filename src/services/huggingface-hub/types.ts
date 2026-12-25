@@ -33,6 +33,9 @@ export type BaseModelRelation = (typeof BASE_MODEL_RELATIONS)[number];
 export const SPACE_SDKS = ['gradio', 'docker', 'static', 'streamlit'] as const;
 export type SpaceSdk = (typeof SPACE_SDKS)[number];
 
+/** The most models, and the most datasets, that the Hub gives as links of one Space and searches by. It takes the first ones on the card, repeats included, and says nothing of the rest. */
+export const HUB_LINK_CAP = 200;
+
 /** Row-count buckets of a dataset, smallest first. */
 export const SIZE_CATEGORIES = [
   'n<1K',
@@ -154,7 +157,17 @@ export interface DatasetRow extends RowBase {
   tasks: string[];
 }
 
-export interface SpaceRow extends RowBase {
+/** What is known of the links the Hub may have left out of a Space's `models` and `datasets`. */
+export interface LinkLimits {
+  /** Different IDs on the card, when there are more than the Hub gives. */
+  datasets_declared_count?: number;
+  /** Set on a list as long as the Hub ever gives. */
+  datasets_may_be_cut?: true;
+  models_declared_count?: number;
+  models_may_be_cut?: true;
+}
+
+export interface SpaceRow extends RowBase, LinkLimits {
   datasets: string[];
   models: string[];
   runtime_stage?: string;
@@ -174,7 +187,7 @@ export interface InferenceProvider {
 }
 
 /** One repository's record. Fields that do not apply to its type are absent. */
-export interface RepoRecord extends RepoAddress {
+export interface RepoRecord extends RepoAddress, LinkLimits {
   app_file?: string;
   app_url?: string;
   arxiv_ids: string[];
@@ -212,6 +225,8 @@ export interface RepoRecord extends RepoAddress {
   parameter_count?: number;
   parameters_by_dtype?: { count: number; dtype: string }[];
   pretty_name?: string;
+  /** Copies of a Space set to run at once, or `auto` where no number is fixed. */
+  replicas_requested?: number | 'auto';
   repo_type: RepoType;
   runtime_stage?: string;
   safetensors_bytes?: number;
@@ -219,6 +234,8 @@ export interface RepoRecord extends RepoAddress {
   sdk_version?: string;
   short_description?: string;
   size_category?: string;
+  /** Null when the Space never sleeps by itself, absent when the Hub does not say. */
+  sleep_after_seconds?: number | null;
   stored_bytes_all_revisions?: number;
   subtasks?: string[];
   tags: string[];

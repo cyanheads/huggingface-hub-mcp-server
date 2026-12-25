@@ -9,9 +9,12 @@ const QUOTED = /^\p{Quotation_Mark}(.+)\p{Quotation_Mark}$/su;
 /** Writes every dash as `-`. */
 export const plainDashes = (text: string): string => text.replace(/\p{Dash}/gu, '-');
 
-/** `plain`, unless no letter or digit is left in it. Quotes alone would become a blank, which reads as unset, and a dash alone would become a hyphen, a search the Hub times out on. */
+/** Whether `text` holds a letter or digit of any script. A search for text without one either times out at the Hub, is ignored by it, or matches nothing. */
+export const hasLetterOrDigit = (text: string): boolean => /[\p{L}\p{N}]/u.test(text);
+
+/** `plain`, unless no letter or digit is left in it. Quotes alone would become a blank, which reads as unset. */
 const unlessEmptied = (plain: string, written: string): string =>
-  /[\p{L}\p{N}]/u.test(plain) ? plain : written;
+  hasLetterOrDigit(plain) ? plain : written;
 
 /** Reads one value: dashes become `-`, and a pair of quotes around the whole of it is dropped. A quote inside stays. Text without a letter or digit is returned as it is. */
 export const plainValue = (text: string): string =>

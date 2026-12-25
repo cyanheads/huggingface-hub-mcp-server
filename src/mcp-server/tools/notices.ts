@@ -5,7 +5,12 @@
 
 import { z } from '@cyanheads/mcp-ts-core';
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
-import type { NameCheck, ResolvedFilter, SearchPage } from '@/services/huggingface-hub/types.js';
+import {
+  HUB_LINK_CAP,
+  type NameCheck,
+  type ResolvedFilter,
+  type SearchPage,
+} from '@/services/huggingface-hub/types.js';
 import { codeSpan } from './render.js';
 
 /** Notice for a page after the first that holds no rows. */
@@ -105,14 +110,25 @@ const languageRowFragments = (filters: readonly ResolvedFilter[]): (string | und
       uncheckedFragment(filter),
     ]);
 
+/** The inputs of a search that name a repository a Space links. */
+const linkInputs = (input: SearchOutcome['input']) =>
+  (['uses_model', 'uses_dataset'] as const).filter((name) => input[name] !== undefined);
+
 /** Says that rows found by an ID authors typed can be a part of the answer: each spelling finds other rows, and nothing in a full page shows it. The ID that was sent can be the current one or a former one. */
 function oneSpellingFragment(input: SearchOutcome['input']): string | undefined {
   if (input.trained_on_dataset !== undefined) {
     return "Rows cover one spelling of trained_on_dataset. Authors type a dataset's current ID, a former one, or its name without the namespace, so search the other spellings too for a complete list.";
   }
-  const linked = (['uses_model', 'uses_dataset'] as const).filter((name) => input[name]);
+  const linked = linkInputs(input);
   if (linked.length === 0) return;
-  return `Rows cover one spelling of ${linked.join(' and ')}. A Space can link a repository by its current ID or a former one, so search the other spellings too for a complete list.`;
+  return `Rows cover one spelling of ${linked.join(' and ')}. A Space can link a repository by its current ID or a former one, so search the other spellings too.`;
+}
+
+/** Says that a search by a linked ID misses each Space whose list the Hub cut before that ID. No spelling finds those, and nothing else shows it, with rows or without. */
+function cutLinksFragment(input: SearchOutcome['input']): string | undefined {
+  const lists = linkInputs(input).map((name) => `the first ${HUB_LINK_CAP} linked ${NAMED[name]}s`);
+  if (lists.length === 0) return;
+  return `The Hub searches only ${lists.join(' and ')} of a Space, so one that links more can be missing.`;
 }
 
 /** The inputs that name an account or a repository, in the order the notice speaks of them. */
@@ -241,6 +257,7 @@ export function searchNotice({
       baseModelFragment(names, input.base_model_relation),
       ...languageRowFragments(resolved),
       oneSpellingFragment(input),
+      cutLinksFragment(input),
     );
   }
   return joinNotices(
@@ -255,6 +272,7 @@ export function searchNotice({
     input.query !== undefined &&
       'query matches words in repository IDs, not card text; try fewer words.',
     ...otherSpellingFragments(names),
+    cutLinksFragment(input),
     input.inference_provider !== undefined &&
       'inference_provider counts only models a provider serves now, so a valid name can match none.',
     input.tags !== undefined && 'tags must match exactly, including case.',

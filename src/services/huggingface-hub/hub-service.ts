@@ -1,5 +1,5 @@
 /**
- * @fileoverview Read-only client for the Hugging Face Hub: one method per thing the tools read, each answered from the cache when it can be.
+ * @fileoverview Read-only client for the Hugging Face Hub and its dataset viewer: one method per thing the tools read, each answered from the cache when it can be.
  * @module services/huggingface-hub/hub-service
  */
 
@@ -7,7 +7,17 @@ import type { Context, z } from '@cyanheads/mcp-ts-core';
 import type { AppConfig } from '@cyanheads/mcp-ts-core/config';
 import { McpError, serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
 import { getServerConfig } from '@/config/server-config.js';
-import { ResponseCache } from './cache.js';
+import { type Copy, DailyCopy, ResponseCache } from './cache.js';
+import {
+  type ConfigurationDetails,
+  ConfigurationInfoSchema,
+  type DatasetSize,
+  DatasetSizeSchema,
+  toConfigurationDetails,
+  toDatasetSize,
+  toRefusal,
+  type ViewerRefusal,
+} from './dataset-viewer.js';
 import {
   type Leaderboard,
   LeaderboardSchema,
@@ -24,6 +34,7 @@ import {
   type HubRequest,
   type MaybePrivate,
   readJson,
+  requestUrl,
 } from './http.js';
 import { currentRepoId } from './identifiers.js';
 import {
@@ -52,6 +63,7 @@ import {
   TreeSchema,
   UserNameSchema,
 } from './schemas.js';
+import { HardwareListSchema, type SpaceHardware, toHardwareByName } from './space-hardware.js';
 import { readContent } from './text-file.js';
 import type {
   DatasetRow,
@@ -81,6 +93,8 @@ import { VocabularyStore } from './vocabulary.js';
 
 const LISTING_TTL_MS = 60_000;
 const CONTENT_TTL_MS = 5 * 60_000;
+/** Wait after the hardware list could not be read. No caller asked for it, so during an outage a Space's record must not try it each time. */
+const HARDWARE_RETRY_WAIT_MS = 60_000;
 
 const README = 'README.md';
 
@@ -162,7 +176,7 @@ export const sitePath = (repo: RepoRef, ...rest: string[]): string[] => [
 
 const splitPath = (path: string | undefined): string[] => path?.split('/') ?? [];
 
-const urlOf = (req: HubRequest): string => buildHubUrl(req.segments, req.query).href;
+const urlOf = (req: HubRequest): string => requestUrl(req).href;
 
 /** @param route - The path segment that follows the ID; undefined when the ID ends the path. */
 function toAddress(answer: HubAnswer, repo: RepoRef, route?: string): RepoAddress {
@@ -216,6 +230,7 @@ interface RecordSpec<Repo extends MaybePrivate> {
 
 export class HubService {
   readonly #cache = new ResponseCache();
+  readonly #hardware: DailyCopy<ReadonlyMap<string, SpaceHardware>>;
   readonly #http: HubHttp;
   readonly #vocabularies: VocabularyStore;
 
@@ -225,6 +240,18 @@ export class HubService {
       version: config.mcpServerVersion,
     });
     this.#vocabularies = new VocabularyStore(this.#http);
+    const operation = 'Space hardware list';
+    this.#hardware = new DailyCopy({
+      operation,
+      retryWaitMs: HARDWARE_RETRY_WAIT_MS,
+      waitsWithoutCopy: true,
+      load: (scope) =>
+        this.#http.request(
+          { operation, quota: 'api', segments: ['api', 'spaces', 'hardware'] },
+          { read: (answer) => toHardwareByName(readJson(answer, HardwareListSchema, operation)) },
+          scope,
+        ),
+    });
   }
 
   searchModels(query: ModelSearch, ctx: Context): Promise<SearchPage<ModelRow>> {
@@ -447,6 +474,53 @@ export class HubService {
     );
   }
 
+  /** The hardware the Hub lists for Spaces, by name. Not every tier that a Space can run on is in the list. */
+  getSpaceHardware(signal: AbortSignal): Promise<Copy<ReadonlyMap<string, SpaceHardware>>> {
+    return this.#hardware.get(signal);
+  }
+
+  /**
+   * The configurations and splits of a dataset with their rows, from the dataset viewer.
+   *
+   * @param id - The dataset's current ID. The viewer refuses a former one.
+   */
+  getDatasetSize(id: string, ctx: Context): Promise<DatasetSize | ViewerRefusal> {
+    const operation = 'dataset size';
+    return this.#askViewer(
+      { operation, quota: 'viewer', segments: ['size'], query: [['dataset', id]] },
+      (answer) => toDatasetSize(readJson(answer, DatasetSizeSchema, operation), answer),
+      ctx,
+    );
+  }
+
+  /**
+   * The columns of one configuration, from the dataset viewer.
+   *
+   * @param id - As for {@link getDatasetSize}.
+   * @param config - The configuration's name. Its case counts: a dataset can have two that differ in nothing else.
+   */
+  getConfigurationDetails(
+    id: string,
+    config: string,
+    ctx: Context,
+  ): Promise<ConfigurationDetails | ViewerRefusal> {
+    const operation = 'dataset configuration';
+    const query = [
+      ['dataset', id],
+      ['config', config],
+    ] as const;
+    return this.#askViewer(
+      { operation, quota: 'viewer', segments: ['info'], query },
+      (answer) =>
+        toConfigurationDetails(
+          config,
+          readJson(answer, ConfigurationInfoSchema, operation),
+          answer,
+        ),
+      ctx,
+    );
+  }
+
   /** Throws `path_not_found` when nothing, or a folder, is at `path`. */
   readTextFile(
     repo: RepoRef,
@@ -573,6 +647,21 @@ export class HubService {
   /** Keeps what a check found, a missing name included, for as long as the empty page that raised the question, so that repeating a search spends no more of the quota that every caller shares. */
   #checkOnce(segments: readonly string[], check: () => Promise<NameCheck>): Promise<NameCheck> {
     return this.#cache.getOrLoad(`${buildHubUrl(segments).href}#check`, LISTING_TTL_MS, check);
+  }
+
+  /** Asks the dataset viewer. What it says of a dataset it has nothing on is a result; a failure that says nothing about the dataset is thrown. */
+  async #askViewer<T>(
+    req: HubRequest,
+    read: AnswerReader<T>['read'],
+    ctx: Context,
+  ): Promise<T | ViewerRefusal> {
+    try {
+      return await this.#get(req, read, CONTENT_TTL_MS, ctx);
+    } catch (error) {
+      const refusal = toRefusal(error);
+      if (refusal) return refusal;
+      throw error;
+    }
   }
 
   /** Sends a request that never carries `HF_TOKEN`, unless the cache has its result. */

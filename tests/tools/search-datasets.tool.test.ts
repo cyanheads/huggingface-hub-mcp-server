@@ -33,6 +33,8 @@ const strict = await hub.load(importTool, { clampLimits: false });
 
 /** Recovery texts, word for word from docs/design.md. */
 const RECOVERY = {
+  invalid_query:
+    'Pass a word from the repository ID as query, or omit query to search with the other filters alone, then call hfhub_search_datasets again.',
   invalid_arxiv_id:
     'Pass arxiv_id as four digits, a dot, and four or five digits, such as 2401.12345, then call hfhub_search_datasets again.',
   invalid_cursor:
@@ -57,6 +59,7 @@ const LABELS = {
   modalities: 'Modalities',
   formats: 'Formats',
   languages: 'Languages',
+  languages_count: 'Languages in all',
   downloads_30d: 'Downloads (30 days)',
   downloads_all_time: 'Downloads (all time)',
   likes: 'Likes',
@@ -114,7 +117,7 @@ describe('definition', () => {
       name: 'hfhub_search_datasets',
       title: 'Search Hub datasets',
       description:
-        "Search public datasets on the Hugging Face Hub by task, language, license, row-count bucket, modality, file format, author, paper, or gating, and rank them by downloads, likes, trend, date, or size in bytes. Filters combine with AND. The query matches words in repository IDs, not descriptions. Each row gives the dataset's description excerpt, tasks, declared licenses, row-count bucket, size in bytes, formats, languages, gating, and downloads. The Hub reports no match total; next_cursor means more follow. Get exact filter values from hfhub_lookup_vocabulary with repo_type dataset, and open one dataset with hfhub_get_repo. To find benchmarks that have a leaderboard, pass benchmark:official in tags; hfhub_get_repo reads the leaderboard.",
+        "Search public datasets on the Hugging Face Hub by task, language, license, row-count bucket, modality, file format, author, paper, or gating, and rank them by downloads, likes, trend, date, or size in bytes. Filters combine with AND. The query matches words in repository IDs, not descriptions. Each row gives the dataset's description excerpt, tasks, declared licenses, row-count bucket, size in bytes, formats, languages, gating, and downloads. A row shows the first 10 languages; for the rest, call hfhub_get_repo with full_lists. The Hub reports no match total; next_cursor means more follow. Get exact filter values from hfhub_lookup_vocabulary with repo_type dataset, and open one dataset with hfhub_get_repo. To find benchmarks that have a leaderboard, pass benchmark:official in tags; hfhub_get_repo reads the leaderboard.",
       annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     });
   });
@@ -457,6 +460,14 @@ describe('rows', () => {
     expect(lines[1]).toContain('**Rows:** `1M<n<10M`');
   });
 
+  it('reads the no-break spaces of a description as spaces', async () => {
+    const description = '\n\tTinkerBench &nbsp;&nbsp;\n&nbsp; Q&amp;A in 5&nbsp;GB';
+    hub.answer(PATH, json([{ id: 'a/b', description }]));
+    const { content, data } = await callList(searchDatasets);
+    expect(data.datasets[0]?.description).toBe('TinkerBench Q&amp;A in 5 GB');
+    expect(content.rows[0]?.prose).toEqual(['TinkerBench Q&amp;A in 5 GB']);
+  });
+
   it('shows the same values on both surfaces for rows of every shape', async () => {
     hub.answer(PATH, json(datasetsPage));
     const { content, data } = await callList(searchDatasets);
@@ -464,12 +475,41 @@ describe('rows', () => {
     expect(content.rows).toEqual(data.datasets.map(shown));
   });
 
-  it('shows every language of a dataset that lists hundreds', async () => {
-    const codes = Array.from({ length: 1_813 }, (_, index) => `x${index}`);
+  it('shows 10 languages whole, with no count', async () => {
+    const codes = Array.from({ length: 10 }, (_, index) => `x${index}`);
     hub.answer(PATH, json([{ id: 'a/b', tags: codes.map((code) => `language:${code}`) }]));
     const { content, data } = await callList(searchDatasets);
     expect(data.datasets[0]?.languages).toEqual(codes);
-    expect(content.rows[0]?.fields.Languages).toBe(codes.join(', '));
+    expect(data.datasets[0]).not.toHaveProperty('languages_count');
+    expect(content.rows[0]?.fields).toEqual({
+      Tasks: 'none',
+      License: 'not declared',
+      Modalities: 'none',
+      Formats: 'none',
+      Languages: 'x0, x1, x2, x3, x4, x5, x6, x7, x8, x9',
+    });
+  });
+
+  it('shows the first 10 of more languages with their number, from the cache too', async () => {
+    const tags = (count: number) =>
+      Array.from({ length: count }, (_, index) => `language:x${index}`);
+    hub.answer(
+      PATH,
+      json([
+        { id: 'a/more', tags: tags(11) },
+        { id: 'a/most', tags: tags(1_813) },
+      ]),
+    );
+    const { content, data } = await callList(searchDatasets);
+    const first = ['x0', 'x1', 'x2', 'x3', 'x4', 'x5', 'x6', 'x7', 'x8', 'x9'];
+    expect(data.datasets).toMatchObject([
+      { languages: first, languages_count: 11 },
+      { languages: first, languages_count: 1_813 },
+    ]);
+    expect(content.rows.map(({ fields }) => fields['Languages in all'])).toEqual(['11', '1813']);
+    expect(content.rows[1]?.fields.Languages).toBe('x0, x1, x2, x3, x4, x5, x6, x7, x8, x9');
+    expect((await callList(searchDatasets)).data).toEqual(data);
+    expect(hub.requests()).toHaveLength(1);
   });
 
   it('leaves out what the Hub leaves out, and reports a missing list as empty', async () => {
@@ -515,7 +555,7 @@ describe('rows', () => {
             `modality:${HOSTILE_TEXT}`,
             `format:${HOSTILE_TEXT}`,
             `language:${HOSTILE_TEXT}`,
-            'language:en',
+            ...Array.from({ length: 10 }, (_, index) => `language:x${index}`),
           ],
           gated: HOSTILE_TEXT,
           mainSize: 1,
@@ -538,7 +578,8 @@ describe('rows', () => {
       description: `# ${collapsed}`,
       tasks: [HOSTILE_TEXT],
       size_category: HOSTILE_TEXT,
-      languages: [HOSTILE_TEXT, 'en'],
+      languages: [HOSTILE_TEXT, 'x0', 'x1', 'x2', 'x3', 'x4', 'x5', 'x6', 'x7', 'x8'],
+      languages_count: 11,
     });
     expect(content.rows).toEqual(data.datasets.map(shown));
   });
@@ -822,6 +863,22 @@ describe('notice', () => {
 });
 
 describe('failures', () => {
+  it.each([
+    { query: '...' },
+    { query: '""' },
+    { query: '_', author: 'Salesforce', language: 'en' },
+    { query: '???', cursor: 'garbage', arxiv_id: 'wikitext' },
+  ])('gives invalid_query for %j, without a request', async (args) => {
+    expectFailure(await failTool(searchDatasets, args), refused('invalid_query'));
+    expect(hub.requests()).toEqual([]);
+  });
+
+  it.each(['squad -', 'C++'])('searches for %j, which has a letter', async (query) => {
+    const { data, sent } = await searchFor({ query });
+    expect(sent).toEqual([`search=${query}`]);
+    expect(data.appliedFilters).toEqual([`query=${query}`]);
+  });
+
   it.each(['1609.078', 'cs/0112017', 'https://example.com/abs/1609.07843', 'wikitext'])(
     'gives invalid_arxiv_id for %s, without a request',
     async (arxivId) => {

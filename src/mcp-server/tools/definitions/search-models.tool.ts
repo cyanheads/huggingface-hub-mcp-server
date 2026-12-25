@@ -8,7 +8,7 @@ import { JsonRpcErrorCode, serviceUnavailable } from '@cyanheads/mcp-ts-core/err
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import { getHubService } from '@/services/huggingface-hub/hub-service.js';
 import { parseArxivId, parseRepoId } from '@/services/huggingface-hub/identifiers.js';
-import { plainWords } from '@/services/huggingface-hub/plain-text.js';
+import { hasLetterOrDigit, plainWords } from '@/services/huggingface-hub/plain-text.js';
 import {
   BASE_MODEL_RELATIONS,
   MODEL_SORTS,
@@ -102,7 +102,7 @@ export const searchModels = tool(TOOL, {
       'Hosted API that must serve the model now, such as deepinfra or cerebras. Join several with commas to match any of them, or pass all for any provider. An unknown name fails with the names there are.',
     ),
     tags: tagsInput.describe(
-      'Other tags a model must carry, up to 10, each exactly as a record shows it, such as gguf, custom_code, or region:us.',
+      'Other tags a model must carry, up to 10, each exactly as a record shows it, such as gguf, custom_code, or region:us. A record gives its languages apart from its tags: pass one as language, and any more here as bare codes, such as fr.',
     ),
     sort: z
       .preprocess(foldEnum(MODEL_SORTS), z.enum(MODEL_SORTS).default('downloads'))
@@ -153,6 +153,13 @@ export const searchModels = tool(TOOL, {
   enrichment: searchEnrichment,
   enrichmentTrailer: searchTrailer,
   errors: [
+    {
+      reason: 'invalid_query',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'query has no letter or digit',
+      recovery:
+        'Pass a word from the repository ID as query, or omit query to search with the other filters alone, then call hfhub_search_models again.',
+    },
     {
       reason: 'invalid_repo_id',
       code: JsonRpcErrorCode.ValidationError,
@@ -207,6 +214,9 @@ export const searchModels = tool(TOOL, {
 
   async handler(input, ctx) {
     ctx.enrich({ appliedSort: input.sort, appliedFilters: [] });
+    if (input.query !== undefined && !hasLetterOrDigit(input.query)) {
+      throw ctx.fail('invalid_query', 'query has no letter or digit to match in a repository ID.');
+    }
     if (input.base_model_relation !== undefined && input.base_model === undefined) {
       throw ctx.fail(
         'missing_base_model',

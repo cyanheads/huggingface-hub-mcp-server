@@ -17,7 +17,9 @@ import recordOtherLicense from '../fixtures/huggingface-hub/record-model-license
 };
 import recordSpace from '../fixtures/huggingface-hub/record-space.json' with { type: 'json' };
 import scanFlagged from '../fixtures/huggingface-hub/scan-flagged.json' with { type: 'json' };
+import spaceHardware from '../fixtures/huggingface-hub/space-hardware.json' with { type: 'json' };
 import { type ShownScores, shownScores, takeScores } from '../helpers/evaluation-content.js';
+import { shownExtras, takeExtras } from '../helpers/record-extras.js';
 import {
   type Answer,
   advertisedInput,
@@ -125,8 +127,15 @@ const GROUPS: Record<string, Record<string, string>> = {
     training_datasets: 'Training datasets',
     derived_model_counts: 'Derived models',
     models: 'Models',
+    models_count: 'Models in all',
+    models_declared_count: 'Models on the card',
+    models_may_be_cut: 'Model list may be cut',
     datasets: 'Datasets',
+    datasets_count: 'Datasets in all',
+    datasets_declared_count: 'Datasets on the card',
+    datasets_may_be_cut: 'Dataset list may be cut',
     languages: 'Languages',
+    languages_count: 'Languages in all',
     arxiv_ids: 'arXiv IDs',
     dois: 'DOIs',
   },
@@ -135,6 +144,8 @@ const GROUPS: Record<string, Record<string, string>> = {
 
 interface ShownRecord {
   description?: string | undefined;
+  /** The hardware of a Space and the structure of a dataset. */
+  extras: Record<string, ShownScores>;
   /** Fields under each heading, those above the first one as `top`. */
   groups: Record<string, ShownFields>;
   notice?: string | undefined;
@@ -156,14 +167,19 @@ const PROVIDER_LABELS = {
 /** What `content[]` must show for a record: every field it has, and no other. */
 function shown(data: Data<typeof getRepo>): ShownRecord {
   const {
+    config_details,
+    dataset_structure,
     description,
     evaluation_results,
     gguf,
+    hardware_details,
     inference_providers,
     leaderboard,
     notice,
+    replicas_requested,
     repo_id,
     security_scan,
+    sleep_after_seconds,
     ...rest
   } = data;
   const { derived_model_counts, license_link, parameters_by_dtype, stored_bytes_all_revisions } =
@@ -201,6 +217,13 @@ function shown(data: Data<typeof getRepo>): ShownRecord {
   expect(Object.keys(flat), 'output fields without a label').toEqual([]);
   return {
     description,
+    extras: shownExtras({
+      config_details,
+      dataset_structure,
+      hardware_details,
+      replicas_requested,
+      sleep_after_seconds,
+    }),
     groups,
     notice,
     providers: inference_providers && {
@@ -221,10 +244,11 @@ function shown(data: Data<typeof getRepo>): ShownRecord {
 
 /** Reads the `content[]` of a record. */
 function readContent([result = '', trailer = '']: readonly string[]): ShownRecord {
-  const { rest, scores } = takeScores(readMarkdown(result));
+  const { extras, rest: others } = takeExtras(readMarkdown(result));
+  const { rest, scores } = takeScores(others);
   const [title, ...lines] = rest;
   if (title?.kind !== 'heading') throw new Error('content[] does not open with the ID.');
-  const record: ShownRecord = { repo_id: title.text, groups: {}, scores };
+  const record: ShownRecord = { repo_id: title.text, extras, groups: {}, scores };
   let current: ShownFields = {};
   record.groups.top = current;
   for (const { fields, kind, text } of lines) {
@@ -253,6 +277,7 @@ async function read(args: Record<string, unknown> = ARGS) {
 /** Reads the record of one repository, given the Hub's answer. */
 async function readRecord(record: object, repo_type = 'model') {
   hub.answer(`/api/${repo_type}s/${REPO}`, json(record));
+  hub.answerHardwareList(spaceHardware);
   return await read({ repo_type, repo_id: REPO });
 }
 
@@ -269,7 +294,7 @@ describe('definition', () => {
       name: 'hfhub_get_repo',
       title: 'Get Hub repository',
       description:
-        "Read one public model, dataset, or Space on the Hugging Face Hub: declared license and its link, current commit, size, likes, papers, and every tag. Models and datasets add gating, downloads, and languages. Models also add task, library, parameter counts, base models, a newer version the author names, training datasets, counts of derived models, and the hosted APIs that serve the model. Datasets also add tasks, row-count bucket, modalities, and formats. Spaces add SDK and version, entry file, hardware, running state, app URL, and linked models and datasets. Set security_scan to true to include files the Hub's malware and pickle scanners flagged, and evaluation_results to true for the benchmark scores of a model or the leaderboard of a benchmark dataset. An old or re-cased ID resolves to the current one. Read the README with hfhub_read_card, a license or configuration file with hfhub_read_file, and list files with hfhub_list_files.",
+        "Read one public model, dataset, or Space on the Hugging Face Hub: declared license and its link, current commit, size, likes, papers, and tags. Models and datasets add gating, downloads, and languages. Models also add task, library, parameter counts, base models, a newer version the author names, training datasets, counts of derived models, and the hosted APIs that serve the model. Datasets also add tasks, row-count bucket, modalities, and formats. Spaces add SDK and version, entry file, running state, app URL, linked models and datasets, and hardware with its specifications, price, and sleep time. Set security_scan to true to include files the Hub's malware and pickle scanners flagged, and evaluation_results to true for the benchmark scores of a model or the leaderboard of a benchmark dataset. For a dataset, set dataset_structure to true for its configurations, splits, and row counts, and config to one configuration for its columns and their types; both come from the Hub's dataset viewer. Languages, linked models, and linked datasets can run to hundreds, so each shows its first 50 values unless full_lists is true. An old or re-cased ID resolves to the current one. Read the README with hfhub_read_card, a license or configuration file with hfhub_read_file, and list files with hfhub_list_files.",
       annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     });
   });
@@ -292,10 +317,14 @@ describe('definition', () => {
     expect(properties).toEqual({
       repo_type: described({ type: 'string', enum: ['model', 'dataset', 'space'] }),
       repo_id: described({ type: 'string' }),
+      full_lists: described({ type: 'boolean', default: false }),
       security_scan: described({ type: 'boolean', default: false }),
       evaluation_results: described({ type: 'boolean', default: false }),
       evaluation_limit: described({ type: 'integer', minimum: 1, default: 25 }),
       leaderboard_task: described({ type: 'string', maxLength: 200 }),
+      dataset_structure: described({ type: 'boolean', default: false }),
+      config: described({ type: 'string', maxLength: 200 }),
+      config_limit: described({ type: 'integer', minimum: 1, default: 25 }),
     });
   });
 });
@@ -414,7 +443,21 @@ describe('a model', () => {
       downloads_30d: 3_433_388,
       downloads_all_time: 198_781_986,
       stored_bytes_all_revisions: 32_123_357_950,
-      tags: recordModel.tags,
+      tags: [
+        'transformers',
+        'safetensors',
+        'llama',
+        'text-generation',
+        'facebook',
+        'meta',
+        'dataset:example-org/instruction-pairs',
+        'arxiv:2204.05149',
+        'doi:10.57967/hf/0002',
+        'base_model:meta-llama/Llama-3.1-8B',
+        'base_model:finetune:meta-llama/Llama-3.1-8B',
+        'license:llama3.1',
+        'region:us',
+      ],
       languages: ['en', 'de', 'th'],
       arxiv_ids: ['2204.05149'],
       dois: ['10.57967/hf/0002'],
@@ -631,7 +674,24 @@ describe('a dataset', () => {
       downloads_30d: 91_847,
       downloads_all_time: 34_886_484,
       stored_bytes_all_revisions: 17_738_055,
-      tags: recordDataset.tags,
+      tags: [
+        'task_categories:question-answering',
+        'task_ids:open-domain-qa',
+        'task_ids:extractive-qa',
+        'annotations_creators:crowdsourced',
+        'language_creators:crowdsourced',
+        'multilinguality:monolingual',
+        'source_datasets:original',
+        'license:cc-by-sa-4.0',
+        'size_categories:100K<n<1M',
+        'format:parquet',
+        'modality:text',
+        'library:datasets',
+        'library:pandas',
+        'arxiv:1806.03822',
+        'arxiv:1606.05250',
+        'region:us',
+      ],
       languages: ['en'],
       arxiv_ids: ['1806.03822', '1606.05250'],
       dois: [],
@@ -648,6 +708,15 @@ describe('a dataset', () => {
     });
     // The next call takes the bucket as it is, so it has no backslash.
     expect(blocks[0]).toContain('**Rows:** `100K<n<1M`');
+  });
+
+  it('reads the no-break spaces of its description as spaces', async () => {
+    const description = 'TinkerBench &nbsp;&nbsp;\n&nbsp; writes &#039; in 5&nbsp;GB';
+    const { blocks, data } = await readRecord({ ...recordDataset, description }, 'dataset');
+    expect(data).toMatchObject({ description: 'TinkerBench writes &#039; in 5 GB' });
+    expect(readMarkdown(blocks[0] ?? '').map(({ text }) => text)).toContain(
+      'TinkerBench writes &#039; in 5 GB',
+    );
   });
 
   it('has empty lists, and no card fields, without a README', async () => {
@@ -695,6 +764,9 @@ describe('a Space', () => {
       app_file: 'app.py',
       runtime_stage: 'RUNNING',
       hardware: 'zero-a10g',
+      hardware_details: { label: 'ZeroGPU', cpu: 'Dynamic resources', usd_per_minute: 0 },
+      sleep_after_seconds: 172_800,
+      replicas_requested: 1,
       app_url: 'https://example-user-speech-demo.hf.space',
       models: ['example-user/speech-82M'],
       datasets: [],
@@ -729,6 +801,289 @@ describe('a Space', () => {
         Object.entries({ runtime_stage, hardware, app_url }).filter(([, value]) => value),
       ),
     ).toEqual(fields);
+  });
+});
+
+describe('long lists', () => {
+  const ids = (count: number, name = 'model') =>
+    Array.from({ length: count }, (_, index) => `example-org/${name}-${index}`);
+
+  it('keeps every tag of a Space, language tags too, since it has no languages', async () => {
+    const tags = ['gradio', 'language:portuguese', 'language:en', 'en', 'region:us'];
+    const { data } = await readRecord({ id: REPO, tags, cardData: { language: ['en'] } }, 'space');
+    expect(data.tags).toEqual(tags);
+    expect(data).not.toHaveProperty('languages');
+    expect(data.unlisted_card_keys).toEqual(['language']);
+  });
+
+  it('shows 50 values whole, with no count and no notice', async () => {
+    const models = ids(50);
+    const datasets = ids(50, 'data');
+    const { content, data } = await readRecord(
+      { id: REPO, models, datasets, cardData: { license: 'mit', models, datasets } },
+      'space',
+    );
+    expect(data).toStrictEqual({
+      repo_type: 'space',
+      repo_id: REPO,
+      hub_url: `https://huggingface.co/spaces/${REPO}`,
+      licenses: ['mit'],
+      tags: [],
+      arxiv_ids: [],
+      dois: [],
+      unlisted_card_keys: [],
+      models,
+      datasets,
+    });
+    expect(content.groups['Lineage and structure']).toEqual({
+      Models: models.join(', '),
+      Datasets: datasets.join(', '),
+      'arXiv IDs': 'none',
+      DOIs: 'none',
+    });
+  });
+
+  const SHORTENED = {
+    languages:
+      'languages holds only the first 50 values here; set full_lists to true for all that the Hub gives.',
+    models:
+      'models holds only the first 50 values here; set full_lists to true for all that the Hub gives.',
+    datasets:
+      'datasets holds only the first 50 values here; set full_lists to true for all that the Hub gives.',
+    links:
+      'models and datasets hold only the first 50 values here; set full_lists to true for all that the Hub gives.',
+  };
+  const DATASETS_MAY_BE_CUT =
+    'The Hub gives at most 200 linked datasets of a Space, so this one can link more than datasets shows, even with full_lists.';
+  const CARD_HAS_MORE = {
+    models:
+      'The card declares 1112 models and the Hub gives only the first 200; the rest are in section 0 of hfhub_read_card.',
+    datasets:
+      'The card declares 5001 datasets and the Hub gives only the first 200; the rest are in section 0 of hfhub_read_card.',
+  };
+
+  it('shows the first 50 of 51 models with the exact count, which nothing marks as cut', async () => {
+    const models = ids(51);
+    const { content, data } = await readRecord(
+      { id: REPO, models, cardData: { license: 'mit', models } },
+      'space',
+    );
+    expect(data).toStrictEqual({
+      repo_type: 'space',
+      repo_id: REPO,
+      hub_url: `https://huggingface.co/spaces/${REPO}`,
+      licenses: ['mit'],
+      tags: [],
+      arxiv_ids: [],
+      dois: [],
+      unlisted_card_keys: [],
+      models: ids(50),
+      models_count: 51,
+      datasets: [],
+      notice: SHORTENED.models,
+    });
+    expect(content.groups['Lineage and structure']).toEqual({
+      Models: ids(50).join(', '),
+      'Models in all': '51',
+      Datasets: 'none',
+      'arXiv IDs': 'none',
+      DOIs: 'none',
+    });
+  });
+
+  it('gives a Space at the limit of the Hub in part, then whole, then in part, from one request', async () => {
+    const models = ids(200);
+    const datasets = ids(200, 'data');
+    hub.answer(
+      `/api/spaces/${REPO}`,
+      json({
+        id: REPO,
+        models,
+        datasets,
+        cardData: { license: 'mit', models: ids(1_112), datasets: ids(5_001, 'data') },
+      }),
+    );
+    const args = { repo_type: 'space', repo_id: REPO };
+    const limits = {
+      models_may_be_cut: true,
+      models_declared_count: 1_112,
+      datasets_may_be_cut: true,
+      datasets_declared_count: 5_001,
+      unlisted_card_keys: ['models', 'datasets'],
+    };
+    const inPart = {
+      ...limits,
+      models: ids(50),
+      models_count: 200,
+      datasets: ids(50, 'data'),
+      datasets_count: 200,
+      notice: `${SHORTENED.links} ${CARD_HAS_MORE.models} ${CARD_HAS_MORE.datasets}`,
+    };
+    const first = await read(args);
+    expect(first.data).toMatchObject(inPart);
+    expect(first.content.groups['Lineage and structure']).toEqual({
+      Models: ids(50).join(', '),
+      'Models in all': 'at least 200',
+      'Models on the card': '1112',
+      'Model list may be cut': 'true',
+      Datasets: ids(50, 'data').join(', '),
+      'Datasets in all': 'at least 200',
+      'Datasets on the card': '5001',
+      'Dataset list may be cut': 'true',
+      'arXiv IDs': 'none',
+      DOIs: 'none',
+    });
+
+    const whole = await read({ ...args, full_lists: true });
+    expect(whole.data).toMatchObject({
+      ...limits,
+      models,
+      datasets,
+      notice: `${CARD_HAS_MORE.models} ${CARD_HAS_MORE.datasets}`,
+    });
+    expect(whole.data).not.toHaveProperty('models_count');
+    expect(whole.data).not.toHaveProperty('datasets_count');
+    expect(whole.content.groups['Lineage and structure']).toMatchObject({
+      Models: models.join(', '),
+      'Models on the card': '1112',
+      'Model list may be cut': 'true',
+    });
+
+    expect((await read(args)).data).toEqual(first.data);
+    expect(paths()).toHaveLength(1);
+  });
+
+  it.each([
+    [undefined, `${SHORTENED.datasets} ${DATASETS_MAY_BE_CUT}`],
+    [true, DATASETS_MAY_BE_CUT],
+  ])(
+    'marks a list the Hub may have cut when no card says so (full_lists: %s)',
+    async (full_lists, notice) => {
+      const datasets = ids(200, 'data');
+      hub.answer(
+        `/api/spaces/${REPO}`,
+        json({ id: REPO, datasets, models: ['a/b'], cardData: { license: 'mit' } }),
+      );
+      const { data } = await read({ repo_type: 'space', repo_id: REPO, full_lists });
+      expect(data).toMatchObject({ datasets_may_be_cut: true, unlisted_card_keys: [], notice });
+      for (const absent of ['datasets_declared_count', 'models_may_be_cut', 'models_count']) {
+        expect(data).not.toHaveProperty(absent);
+      }
+    },
+  );
+
+  it('gives each language of a dataset once, in part and then whole', async () => {
+    const codes = Array.from({ length: 1_813 }, (_, index) => `x${index}`);
+    const others = ['task_categories:text-generation', 'code', 'x1', 'size_categories:n>1T'];
+    hub.answer(
+      `/api/datasets/${REPO}`,
+      json({
+        id: REPO,
+        tags: [
+          'task_categories:text-generation',
+          ...codes.map((code) => `language:${code}`),
+          'code',
+          'x1',
+          'size_categories:n>1T',
+          'license:odc-by',
+        ],
+        cardData: { language: codes, license: 'odc-by' },
+      }),
+    );
+    const args = { repo_type: 'dataset', repo_id: REPO };
+    const tags = [...others, 'license:odc-by'];
+    const { content, data } = await read(args);
+    expect(data).toMatchObject({
+      languages: codes.slice(0, 50),
+      languages_count: 1_813,
+      tags,
+      unlisted_card_keys: [],
+      notice: SHORTENED.languages,
+    });
+    expect(content.groups['Lineage and structure']).toMatchObject({
+      Languages: codes.slice(0, 50).join(', '),
+      'Languages in all': '1813',
+    });
+
+    const whole = await read({ ...args, full_lists: true });
+    expect(whole.data).toMatchObject({ languages: codes, tags });
+    expect(whole.data).not.toHaveProperty('languages_count');
+    expect(whole.data).not.toHaveProperty('notice');
+  });
+
+  it('leaves out of the tags of a model the languages it gives, and nothing else', async () => {
+    const { data } = await readRecord({
+      id: REPO,
+      tags: [
+        'transformers',
+        'en',
+        'multilingual',
+        'language:ps',
+        'EN',
+        'fr',
+        'eng',
+        'region:us',
+        'language-model',
+        'dataset:en',
+        'code',
+        'false',
+        'license:mit',
+      ],
+      cardData: { language: ['en', 'multilingual', false, 'code'], license: 'mit' },
+    });
+    expect(data).toMatchObject({
+      languages: ['en', 'multilingual', 'code', 'ps'],
+      tags: [
+        'transformers',
+        'EN',
+        'fr',
+        'eng',
+        'region:us',
+        'language-model',
+        'dataset:en',
+        'false',
+        'license:mit',
+      ],
+      unlisted_card_keys: [],
+    });
+  });
+
+  it('keeps a language tag of a dataset that is not one it gives', async () => {
+    const tags = ['language:en', 'language', 'Language:fr', 'languages:de', 'en'];
+    const { data } = await readRecord({ id: REPO, tags }, 'dataset');
+    expect(data).toMatchObject({
+      languages: ['en'],
+      tags: ['language', 'Language:fr', 'languages:de', 'en'],
+    });
+  });
+
+  it('knows a benchmark by its tag beside a shortened list', async () => {
+    const codes = Array.from({ length: 60 }, (_, index) => `language:x${index}`);
+    hub.answer(
+      `/api/datasets/${REPO}`,
+      json({ id: REPO, tags: [...codes, 'benchmark:official', 'license:mit'] }),
+    );
+    hub.answer(`/api/datasets/${REPO}/leaderboard`, json([]));
+    const { data } = await read({ repo_type: 'dataset', repo_id: REPO, evaluation_results: true });
+    expect(data.tags).toEqual(['benchmark:official', 'license:mit']);
+    expect(data.notice).toBe(
+      `${SHORTENED.languages} The leaderboard has no result for the task the Hub chose. Another task may have some: pass its ID as leaderboard_task. Task IDs must match exactly. Look for them in the dataset's eval.yaml with hfhub_read_file, or in task of a model's evaluation_results.`,
+    );
+  });
+
+  it.each([
+    ['true', 60],
+    ['TRUE', 60],
+    [true, 60],
+    ['false', 50],
+    ['', 50],
+    [undefined, 50],
+  ])('reads full_lists %j', async (full_lists, length) => {
+    const language = Array.from({ length: 60 }, (_, index) => `x${index}`);
+    hub.answer(PATH, json({ id: REPO, tags: language, cardData: { language } }));
+    const { data } = await read({ ...ARGS, full_lists });
+    expect(data.languages).toHaveLength(length);
+    expect(data.tags).toEqual([]);
   });
 });
 
@@ -1095,6 +1450,9 @@ describe('text that looks like Markdown', () => {
     ...['license', 'arxiv', 'doi', ...prefixes].map((prefix) => `${prefix}:${HOSTILE_TEXT}`),
   ];
 
+  const many = (name: string, count: number) =>
+    Array.from({ length: count }, (_, index) => `${name}${index}`);
+
   const HOSTILE: Record<string, object> = {
     model: {
       ...base,
@@ -1122,6 +1480,7 @@ describe('text that looks like Markdown', () => {
       tags: [
         ...tags('language', 'task_categories', 'task_ids', 'modality', 'format'),
         `size_categories:${HOSTILE_TEXT}`,
+        ...many('language:x', 50),
       ],
       cardData: { ...card, pretty_name: HOSTILE_TEXT },
       description: HOSTILE_TEXT,
@@ -1137,13 +1496,17 @@ describe('text that looks like Markdown', () => {
         short_description: HOSTILE_TEXT,
         sdk_version: HOSTILE_TEXT,
         app_file: HOSTILE_TEXT,
+        models: [HOSTILE_TEXT, ...many('m', 200)],
+        datasets: [HOSTILE_TEXT, ...many('d', 200)],
       },
       sdk: HOSTILE_TEXT,
-      models: [HOSTILE_TEXT, 'x'],
-      datasets: [HOSTILE_TEXT],
+      models: [HOSTILE_TEXT, ...many('m', 199)],
+      datasets: [HOSTILE_TEXT, ...many('d', 199)],
       runtime: {
         stage: HOSTILE_TEXT,
         hardware: { requested: HOSTILE_TEXT },
+        gcTimeout: null,
+        replicas: { requested: 'auto' },
         domains: [{ domain: 'a.hf.space' }],
       },
     },
@@ -1171,6 +1534,35 @@ describe('text that looks like Markdown', () => {
         json([{ ...score, rank: 1, modelId: HOSTILE_TEXT, lower_is_better: true }]),
       );
     }
+    if (repo_type === 'dataset') {
+      const viewer = 'https://datasets-server.huggingface.co';
+      const rows = { num_rows: 3, estimated_num_rows: 4 };
+      const config = HOSTILE_TEXT;
+      hub.answer(
+        `${viewer}/size`,
+        json({
+          size: {
+            dataset: rows,
+            configs: [{ ...rows, config, num_columns: 1 }],
+            splits: [{ ...rows, config, split: HOSTILE_TEXT }],
+          },
+          partial: true,
+          pending: [],
+          failed: [],
+        }),
+      );
+      const features = { [HOSTILE_TEXT]: { _type: 'ClassLabel', names: [HOSTILE_TEXT] } };
+      hub.answer(`${viewer}/info`, json({ dataset_info: { features }, partial: true }));
+    }
+    hub.answerHardwareList([
+      {
+        name: HOSTILE_TEXT,
+        prettyName: HOSTILE_TEXT,
+        cpu: HOSTILE_TEXT,
+        ram: HOSTILE_TEXT,
+        accelerator: { vram: HOSTILE_TEXT },
+      },
+    ]);
     hub.answer(`${former}/scan`, movedTo(`${current}/scan`));
     hub.answer(
       `${current}/scan`,
@@ -1181,6 +1573,7 @@ describe('text that looks like Markdown', () => {
       repo_id: 'example-org/old-name',
       security_scan: true,
       evaluation_results: repo_type !== 'space',
+      dataset_structure: repo_type === 'dataset',
     });
   }
 
@@ -1194,7 +1587,7 @@ describe('text that looks like Markdown', () => {
       licenses: [HOSTILE_TEXT],
       arxiv_ids: [HOSTILE_TEXT],
       dois: [HOSTILE_TEXT],
-      unlisted_card_keys: [HOSTILE_TEXT],
+      unlisted_card_keys: [HOSTILE_TEXT, ...(type === 'space' ? ['models', 'datasets'] : [])],
       security_scan: { flagged_files: [{ path: HOSTILE_TEXT, level: HOSTILE_TEXT }] },
     });
     expect(data.tags[0]).toBe(HOSTILE_LINE);

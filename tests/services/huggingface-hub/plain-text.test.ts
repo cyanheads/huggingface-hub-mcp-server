@@ -5,6 +5,7 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+  hasLetterOrDigit,
   plainQuotes,
   plainValue,
   plainWords,
@@ -76,6 +77,43 @@ describe('plainWords', () => {
 
   it('keeps accents', () => {
     expect(plainWords('whisp\u00e9r')).toBe('whisp\u00e9r');
+  });
+});
+
+describe('hasLetterOrDigit', () => {
+  it.each([
+    'whisper',
+    'C++',
+    'llama -',
+    '...7',
+    '\u0967',
+    '\u65e5\u672c',
+    '\u0e44\u0e17\u0e22',
+    '\ud835\udc00',
+    '\u00bd',
+  ])('finds one of any script in %j', (text) => {
+    expect(hasLetterOrDigit(text)).toBe(true);
+  });
+
+  it.each([
+    '',
+    ' ',
+    '...',
+    '- _ /',
+    '???',
+    '\u3002\u3001',
+    '\u060c',
+    '\u2026',
+    '+=$',
+    '\ud83e\udd17',
+    '\u200b',
+    '\u0301',
+  ])('finds none in %j', (text) => {
+    expect(hasLetterOrDigit(text)).toBe(false);
+  });
+
+  it('finds none in any dash or quote', () => {
+    expect([...DASHES, ...QUOTES].filter(hasLetterOrDigit)).toEqual([]);
   });
 });
 

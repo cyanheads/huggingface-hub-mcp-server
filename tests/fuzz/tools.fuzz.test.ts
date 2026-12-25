@@ -20,7 +20,11 @@ import { searchDatasets } from '@/mcp-server/tools/definitions/search-datasets.t
 import { searchModels } from '@/mcp-server/tools/definitions/search-models.tool.js';
 import { searchSpaces } from '@/mcp-server/tools/definitions/search-spaces.tool.js';
 import { disposeHubService, initHubService } from '@/services/huggingface-hub/hub-service.js';
-import { EXAMPLE_CALLS, type ToolName } from '../fixtures/huggingface-hub/example-calls.js';
+import {
+  EXAMPLE_CALLS,
+  RECORD_CALLS,
+  type ToolName,
+} from '../fixtures/huggingface-hub/example-calls.js';
 import { answerFor, requests } from '../helpers/stand-in-hub.js';
 import { advertisedInput, callTool, readMarkdown } from '../helpers/tool-harness.js';
 
@@ -216,6 +220,17 @@ function variantsOf(value: unknown): fc.Arbitrary<unknown> {
   const KEPT = [
     ...['id', 'label', 'level', 'name', 'path', 'ref', 'size', 'targetCommit', 'type'],
     ...['filesWithIssues', 'license', 'scansDone'],
+    ...[
+      'config',
+      'configs',
+      'dataset',
+      'dataset_info',
+      'failed',
+      'features',
+      'num_rows',
+      'partial',
+    ],
+    ...['pending', 'split', 'splits'],
   ];
   return fc.record(
     Object.fromEntries(
@@ -277,6 +292,30 @@ describe('what repository authors write', () => {
       expectSameText(outcome);
     });
   });
+
+  it.each([
+    ['dataset', 'https://datasets-server.huggingface.co/size', 'dataset_structure'],
+    ['dataset', 'https://datasets-server.huggingface.co/info?config=cola', 'config_details'],
+    ['space', `${HUB}/spaces/hardware`, 'hardware_details'],
+  ] as const)(
+    'reads the same on both surfaces of a %s record, for answers like %s',
+    async (type, address, field) => {
+      const { host, pathname } = new URL(address);
+      const recorded: unknown = await answerFor(new URL(address))?.json();
+      let given = 0;
+      await check(variantsOf(recorded), 100, async (body) => {
+        overrideHub((asked) =>
+          asked.host === host && asked.pathname === pathname ? Response.json(body) : undefined,
+        );
+        const outcome = await run(getRepo, RECORD_CALLS[type]);
+        expect(failureOf(getRepo, outcome)).toBeUndefined();
+        expectSameText(outcome);
+        if (field in (outcome.structuredContent as object)) given += 1;
+      });
+      // Were every answer unreadable, the property would hold and prove nothing.
+      expect(given).toBeGreaterThan(5);
+    },
+  );
 
   const documentText = fc.array(hostileText, { maxLength: 12 }).map((lines) => lines.join('\n'));
 

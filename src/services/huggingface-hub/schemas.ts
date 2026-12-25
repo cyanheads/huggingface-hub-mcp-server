@@ -24,6 +24,11 @@ const RuntimeSchema = z.object({
   stage: maybe(z.string()),
   hardware: maybe(z.object({ requested: maybe(z.string()) })),
   domains: maybe(z.array(z.object({ domain: maybe(z.string()) }))),
+  // Null says that the Space never sleeps, which is not the same as nothing said. A value of another kind says nothing, and must not cost the record.
+  gcTimeout: z.number().nullish().catch(undefined),
+  replicas: maybe(
+    z.object({ requested: maybe(z.union([z.number(), z.literal('auto')])).catch(undefined) }),
+  ).catch(undefined),
 });
 
 /** A detail of an entry, absent when it is not text. */

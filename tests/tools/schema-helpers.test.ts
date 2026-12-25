@@ -241,7 +241,7 @@ describe('optional text inputs', () => {
     ['"whisper" large', 'whisper large'],
     ['openai\u2019s \u201cwhisper\u2011large\u201d', 'openais whisper-large'],
     ['whisp\u00e9r', 'whisp\u00e9r'],
-    // Without its quotes this would be a search for everything, and as a hyphen one the Hub times out on.
+    // Without its quotes this would read as unset, a search for everything. The search tools refuse both.
     ['\u201c\u201d', '\u201c\u201d'],
     ['\u2013', '\u2013'],
   ])('query reads %j as %j', (text, plain) => {

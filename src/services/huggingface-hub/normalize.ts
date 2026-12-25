@@ -17,16 +17,17 @@ import type {
   HubSpaceRecord,
   HubTreeEntry,
 } from './schemas.js';
-import type {
-  DatasetRow,
-  ModelRow,
-  RefRow,
-  RepoAddress,
-  RepoRecord,
-  RepoType,
-  SecurityScan,
-  SpaceRow,
-  TreeEntry,
+import {
+  type DatasetRow,
+  HUB_LINK_CAP,
+  type ModelRow,
+  type RefRow,
+  type RepoAddress,
+  type RepoRecord,
+  type RepoType,
+  type SecurityScan,
+  type SpaceRow,
+  type TreeEntry,
 } from './types.js';
 
 type OptionalKeys<T> = { [K in keyof T]: undefined extends T[K] ? K : never }[keyof T];
@@ -59,9 +60,9 @@ const toGated = (gated: string | false | undefined): string | undefined =>
 export const isGated = (gated: string | undefined): boolean =>
   gated !== undefined && gated !== 'no';
 
-/** The Hub's excerpt of a card is flattened Markdown, full of tab and newline runs. */
+/** The Hub's excerpt of a card is flattened Markdown, full of tab and newline runs. Of the entities the author wrote, the Hub leaves only `&nbsp;` undecoded; any other one was written as text. */
 const collapseWhitespace = (text: string | undefined): string | undefined =>
-  text?.replace(/\s+/g, ' ').trim() || undefined;
+  text?.replaceAll('&nbsp;', ' ').replace(/\s+/g, ' ').trim() || undefined;
 
 const toCard = (cardData: unknown): Record<string, unknown> => (isRecord(cardData) ? cardData : {});
 
@@ -135,16 +136,34 @@ export function toDatasetRow(dataset: HubDataset): DatasetRow {
   });
 }
 
+/** What the Hub may have left out of a list of links. It cuts one at {@link HUB_LINK_CAP} without a word, so any list of that length may be cut, and a card that declares more IDs shows that it was. */
+function linkLimits(
+  listed: readonly string[] | undefined,
+  declared: readonly string[],
+): { declaredCount?: number; mayBeCut?: true } {
+  if (listed?.length !== HUB_LINK_CAP) return {};
+  const { size } = new Set(declared);
+  return { mayBeCut: true, ...(size > HUB_LINK_CAP && { declaredCount: size }) };
+}
+
 /** Spaces carry no `license:` tag, so the card is the only source. */
-const spaceFields = (space: HubSpace, card: Record<string, unknown>) => ({
-  title: cardText(card, 'title'),
-  short_description: cardText(card, 'short_description'),
-  sdk: space.sdk,
-  runtime_stage: space.runtime?.stage,
-  licenses: cardList(card, 'license'),
-  models: space.models ?? [],
-  datasets: space.datasets ?? [],
-});
+const spaceFields = (space: HubSpace, card: Record<string, unknown>) => {
+  const models = linkLimits(space.models, cardList(card, 'models'));
+  const datasets = linkLimits(space.datasets, cardList(card, 'datasets'));
+  return {
+    title: cardText(card, 'title'),
+    short_description: cardText(card, 'short_description'),
+    sdk: space.sdk,
+    runtime_stage: space.runtime?.stage,
+    licenses: cardList(card, 'license'),
+    models: space.models ?? [],
+    models_may_be_cut: models.mayBeCut,
+    models_declared_count: models.declaredCount,
+    datasets: space.datasets ?? [],
+    datasets_may_be_cut: datasets.mayBeCut,
+    datasets_declared_count: datasets.declaredCount,
+  };
+};
 
 export function toSpaceRow(space: HubSpace): SpaceRow {
   return dropUndefined({
@@ -222,15 +241,22 @@ function newerVersion(value: unknown, { repo_id, requested_id }: RepoAddress): s
 /** The tag of a linked base model. The Hub repeats it with the relation in the middle, which this leaves out. */
 const LINKED_BASE_MODEL = /^base_model:[^:]+$/;
 
+/** What a record holds that a card key is checked against. */
+interface ShownValues {
+  address: RepoAddress;
+  /** The IDs a Space's record gives under a card key. Other types have none, and show such a key among their tags. */
+  links: ReadonlyMap<string, ReadonlySet<string>>;
+  tags: ReadonlySet<string>;
+}
+
 /**
- * Whether a record shows what the card says under `key`. The Hub links only the base models it can find, so a card that names more than it links has some the record lacks. A former ID counts as linked: the Hub gives the current one in its place.
+ * Whether a record shows what the card says under `key`. The Hub links only the base models it can find, so a card that names more than it links has some the record lacks. A former ID counts as linked: the Hub gives the current one in its place. Of a Space's models and datasets it gives the first ones, spelled as on the card.
  */
 function isShown(
   type: RepoType,
   key: string,
   value: unknown,
-  tags: ReadonlySet<string>,
-  address: RepoAddress,
+  { address, links, tags }: ShownValues,
 ): boolean {
   if (!SHOWN_CARD_KEYS[type].has(key)) return false;
   if (value === null) return true;
@@ -240,8 +266,9 @@ function isShown(
   if (key === 'base_model') {
     return items.length <= [...tags].filter((tag) => LINKED_BASE_MODEL.test(tag)).length;
   }
+  const linked = links.get(key);
   return items.every((item) => {
-    if (typeof item === 'string') return true;
+    if (typeof item === 'string') return !linked || linked.has(item) || item.trim() === '';
     // YAML reads an unquoted `no` as false, which no list of a record can hold. A number or a boolean can still be a tag. An object or a list cannot, and converting one to text can throw.
     return (typeof item === 'number' || typeof item === 'boolean') && tags.has(String(item));
   });
@@ -257,9 +284,10 @@ const recordBase = <T extends RepoType>(
   repo: HubModelRecord | HubDatasetRecord | HubSpaceRecord,
   card: Record<string, unknown>,
   source: RecordSource,
+  links: ShownValues['links'] = new Map(),
 ) => {
   const tags = repo.tags ?? [];
-  const tagSet = new Set(tags);
+  const shown: ShownValues = { address: source, links, tags: new Set(tags) };
   return {
     ...source,
     repo_type: type,
@@ -272,15 +300,20 @@ const recordBase = <T extends RepoType>(
     arxiv_ids: tagValues(repo.tags, 'arxiv:'),
     dois: tagValues(repo.tags, 'doi:'),
     unlisted_card_keys: Object.entries(card)
-      .filter(([key, value]) => !isShown(type, key, value, tagSet, source))
+      .filter(([key, value]) => !isShown(type, key, value, shown))
       .map(([key]) => key),
     ...rowBase(repo),
   };
 };
 
-/** `language:` tags, else the card's own list: models tag languages with bare codes that nothing marks as languages. */
-function toLanguages(tags: readonly string[] | undefined, card: Record<string, unknown>): string[] {
-  const tagged = tagValues(tags, 'language:');
+/** The card's own list, since the Hub tags a model with bare codes that nothing marks as languages. Some authors also write a `language:` tag, and some repeat a language. */
+const modelLanguages = (model: HubModelRecord, card: Record<string, unknown>): string[] => [
+  ...new Set([...cardList(card, 'language'), ...tagValues(model.tags, 'language:')]),
+];
+
+/** The `language:` tags, into which the Hub turns the card's list, else that list. */
+function datasetLanguages(dataset: HubDatasetRecord, card: Record<string, unknown>): string[] {
+  const tagged = tagValues(dataset.tags, 'language:');
   return tagged.length > 0 ? tagged : cardList(card, 'language');
 }
 
@@ -298,7 +331,7 @@ export function toModelRecord(model: HubModelRecord, source: RecordSource): Repo
     ...lineage(model),
     newer_version: newerVersion(card.new_version, source),
     licenses: tagValues(model.tags, 'license:'),
-    languages: toLanguages(model.tags, card),
+    languages: modelLanguages(model, card),
     task: model.pipeline_tag,
     library: model.library_name,
     parameter_count: model.safetensors?.total,
@@ -332,7 +365,7 @@ export function toDatasetRecord(dataset: HubDatasetRecord, source: RecordSource)
     ...downloads(dataset),
     ...datasetTags(dataset),
     licenses: tagValues(dataset.tags, 'license:'),
-    languages: toLanguages(dataset.tags, card),
+    languages: datasetLanguages(dataset, card),
     pretty_name: cardText(card, 'pretty_name'),
     description: collapseWhitespace(dataset.description),
     subtasks: tagValues(dataset.tags, 'task_ids:'),
@@ -343,12 +376,22 @@ export function toDatasetRecord(dataset: HubDatasetRecord, source: RecordSource)
 export function toSpaceRecord(space: HubSpaceRecord, source: RecordSource): RepoRecord {
   const card = toCard(space.cardData);
   const domain = space.runtime?.domains?.[0]?.domain;
+  const fields = spaceFields(space, card);
+  const links = new Map([
+    ['models', new Set(fields.models)],
+    ['datasets', new Set(fields.datasets)],
+  ]);
   return dropUndefined({
-    ...recordBase('space', space, card, source),
-    ...spaceFields(space, card),
+    ...recordBase('space', space, card, source, links),
+    ...fields,
     sdk_version: cardText(card, 'sdk_version'),
     app_file: cardText(card, 'app_file'),
     hardware: space.runtime?.hardware?.requested,
+    // The Hub gives a static Space a replica count and, now and then, a sleep time, though nothing of it runs.
+    ...(space.sdk !== 'static' && {
+      sleep_after_seconds: space.runtime?.gcTimeout,
+      replicas_requested: space.runtime?.replicas?.requested,
+    }),
     app_url: domain === undefined ? undefined : `https://${domain}`,
   });
 }

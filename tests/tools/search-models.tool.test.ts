@@ -39,6 +39,8 @@ const strict = await hub.load(importTool, { clampLimits: false });
 const RECOVERY = {
   invalid_repo_id:
     'Pass base_model as hfhub_search_models returns repo_id, and trained_on_dataset as hfhub_search_datasets returns it.',
+  invalid_query:
+    'Pass a word from the repository ID as query, or omit query to search with the other filters alone, then call hfhub_search_models again.',
   invalid_arxiv_id:
     'Pass arxiv_id as four digits, a dot, and four or five digits, such as 2401.12345, then call hfhub_search_models again.',
   missing_base_model:
@@ -504,7 +506,6 @@ describe('filter values', () => {
       'filter=\u201ca\u2013b\u201d',
       'tags=\u201ca\u2013b\u201d',
     ],
-    [{ query: '\u201c\u201d' }, 'search=\u201c\u201d', 'query=\u201c\u201d'],
   ])('sends the pasted characters of %j as %s', async (args, sent, applied, parent) => {
     const search = await searchFor(args, parent);
     expect(search.sent).toEqual([sent]);
@@ -1323,9 +1324,19 @@ describe('failures', () => {
     ['invalid_parameter_range', { min_parameters: 2, max_parameters: 1 }],
     ['unknown_inference_provider', { inference_provider: ',' }],
     ['unknown_inference_provider', { inference_provider: ' , ,\t, ' }],
+    ['invalid_query', { query: '...' }],
+    ['invalid_query', { query: '\u201c\u201d' }],
+    ['invalid_query', { query: '-', author: 'openai', task: 'text-generation' }],
+    ['invalid_query', { query: '\u2014', cursor: 'garbage', inference_provider: 'groq' }],
   ] as const)('gives %s for %j, without a request', async (reason, args) => {
     expectFailure(await failTool(searchModels, args), refused(reason));
     expect(hub.requests()).toEqual([]);
+  });
+
+  it.each(['llama -', 'C++'])('searches for %j, which has a letter', async (query) => {
+    const { data, sent } = await searchFor({ query });
+    expect(sent).toEqual([`search=${query}`]);
+    expect(data.appliedFilters).toEqual([`query=${query}`]);
   });
 
   describe('of a search by inference provider', () => {

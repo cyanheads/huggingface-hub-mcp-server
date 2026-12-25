@@ -1,11 +1,12 @@
 /**
- * @fileoverview A small huggingface.co that answers every kind of request this server makes, from recorded data. Importing this module puts it behind the global `fetch` of the process, so nothing in that process reaches the network.
+ * @fileoverview A small huggingface.co, dataset viewer included, that answers every kind of request this server makes, from recorded data. Importing this module puts it behind the global `fetch` of the process, so nothing in that process reaches the network.
  *
  * It serves the suites that run every tool: the contract suite loads it into the server's process with `bun --preload`, and the smoke and fuzz suites import it into their own. A test of one tool scripts each answer with `tool-harness.ts` instead.
  * @module tests/helpers/stand-in-hub
  */
 
 import { readFileSync } from 'node:fs';
+import viewer from '../fixtures/huggingface-hub/dataset-viewer.json' with { type: 'json' };
 import errors from '../fixtures/huggingface-hub/errors.json' with { type: 'json' };
 import evaluationModel from '../fixtures/huggingface-hub/evaluation-model.json' with {
   type: 'json',
@@ -20,6 +21,7 @@ import scan from '../fixtures/huggingface-hub/scan-flagged.json' with { type: 'j
 import datasets from '../fixtures/huggingface-hub/search-datasets.json' with { type: 'json' };
 import models from '../fixtures/huggingface-hub/search-models.json' with { type: 'json' };
 import spaces from '../fixtures/huggingface-hub/search-spaces.json' with { type: 'json' };
+import hardware from '../fixtures/huggingface-hub/space-hardware.json' with { type: 'json' };
 import tree from '../fixtures/huggingface-hub/tree.json' with { type: 'json' };
 import datasetTags from '../fixtures/huggingface-hub/vocabulary-datasets.json' with {
   type: 'json',
@@ -27,6 +29,7 @@ import datasetTags from '../fixtures/huggingface-hub/vocabulary-datasets.json' w
 import modelTags from '../fixtures/huggingface-hub/vocabulary-models.json' with { type: 'json' };
 
 const HUB_ORIGIN = 'https://huggingface.co';
+const VIEWER_ORIGIN = 'https://datasets-server.huggingface.co';
 const COMMIT = '41f01f3fe87f28c78e2fbf8b568835947dd65ed9';
 
 const CARD = readFileSync(
@@ -60,6 +63,7 @@ const API_BODIES: readonly (readonly [path: RegExp, body: object])[] = [
   [/^\/api\/models$/, models],
   [/^\/api\/datasets$/, datasets],
   [/^\/api\/spaces$/, spaces],
+  [/^\/api\/spaces\/hardware$/, hardware],
   [/^\/api\/models-tags-by-type$/, modelTags],
   [/^\/api\/datasets-tags-by-type$/, datasetTags],
   [/^\/api\/\w+\/[^/]+(?:\/[^/]+)?\/scan$/, scan],
@@ -72,9 +76,20 @@ const API_BODIES: readonly (readonly [path: RegExp, body: object])[] = [
   [/^\/api\/spaces\//, recordSpace],
 ];
 
+/** What the dataset viewer sends. It has one dataset, and knows the columns of its configuration `cola`. */
+function viewerAnswer({ pathname, searchParams }: URL): Response | undefined {
+  const config = searchParams.get('config');
+  const recorded = {
+    '/size': viewer.size,
+    '/info': config === 'cola' ? viewer.info : viewer.refused.unknownConfig,
+  }[pathname];
+  return recorded && Response.json(recorded.body, recorded);
+}
+
 /** What the Hub sends for one address. A list has a first page and an empty second one. Undefined when this server has no business there. */
 export function answerFor(url: URL): Response | undefined {
   const { origin, pathname, searchParams } = url;
+  if (origin === VIEWER_ORIGIN) return viewerAnswer(url);
   if (origin !== HUB_ORIGIN) return;
   if (pathname.includes(`/${MISSING_REPO.repo_id}`)) {
     return new Response(errors.repoNotFound.body, errors.repoNotFound);
