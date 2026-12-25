@@ -1,6 +1,6 @@
 # huggingface-hub-mcp-server - Directory Structure
 
-Generated on: 2026-12-23 00:22:32
+Generated on: 2026-12-25 04:16:01
 
 ```text
 huggingface-hub-mcp-server/
@@ -155,17 +155,23 @@ huggingface-hub-mcp-server/
 │   │       │   └── search-spaces.tool.ts
 │   │       ├── count-limit.ts
 │   │       ├── cursor.ts
+│   │       ├── dataset-structure.ts
 │   │       ├── evaluation.ts
+│   │       ├── long-lists.ts
 │   │       ├── name-checks.ts
 │   │       ├── notices.ts
 │   │       ├── optional-read.ts
 │   │       ├── render.ts
-│   │       └── schema-helpers.ts
+│   │       ├── schema-helpers.ts
+│   │       └── space-hardware.ts
 │   ├── services/
 │   │   └── huggingface-hub/
 │   │       ├── cache.ts
 │   │       ├── card.ts
+│   │       ├── dataset-viewer.ts
 │   │       ├── evaluation.ts
+│   │       ├── feature-type.ts
+│   │       ├── http-failures.ts
 │   │       ├── http.ts
 │   │       ├── hub-service.ts
 │   │       ├── hub-token.ts
@@ -173,6 +179,7 @@ huggingface-hub-mcp-server/
 │   │       ├── normalize.ts
 │   │       ├── plain-text.ts
 │   │       ├── schemas.ts
+│   │       ├── space-hardware.ts
 │   │       ├── text-file.ts
 │   │       ├── types.ts
 │   │       └── vocabulary.ts
@@ -184,6 +191,7 @@ huggingface-hub-mcp-server/
 │   │   └── huggingface-hub/
 │   │       ├── card-long.md
 │   │       ├── card-short.md
+│   │       ├── dataset-viewer.json
 │   │       ├── errors.json
 │   │       ├── evaluation-model.json
 │   │       ├── example-calls.ts
@@ -200,6 +208,7 @@ huggingface-hub-mcp-server/
 │   │       ├── search-datasets.json
 │   │       ├── search-models.json
 │   │       ├── search-spaces.json
+│   │       ├── space-hardware.json
 │   │       ├── success-headers.json
 │   │       ├── tree-gated.json
 │   │       ├── tree-last-commits.json
@@ -212,6 +221,7 @@ huggingface-hub-mcp-server/
 │   ├── helpers/
 │   │   ├── evaluation-content.ts
 │   │   ├── hub-fetch.ts
+│   │   ├── record-extras.ts
 │   │   ├── stand-in-hub.ts
 │   │   └── tool-harness.ts
 │   ├── integration/
@@ -221,6 +231,7 @@ huggingface-hub-mcp-server/
 │   │       ├── cache.test.ts
 │   │       ├── card.test.ts
 │   │       ├── evaluation.test.ts
+│   │       ├── feature-type.test.ts
 │   │       ├── http.test.ts
 │   │       ├── hub-service.test.ts
 │   │       ├── hub-token.test.ts
@@ -235,6 +246,7 @@ huggingface-hub-mcp-server/
 │   └── tools/
 │       ├── count-limit.test.ts
 │       ├── cursor.test.ts
+│       ├── dataset-structure.test.ts
 │       ├── evaluation.test.ts
 │       ├── get-repo.tool.test.ts
 │       ├── list-files.tool.test.ts
@@ -249,7 +261,8 @@ huggingface-hub-mcp-server/
 │       ├── schema-helpers.test.ts
 │       ├── search-datasets.tool.test.ts
 │       ├── search-models.tool.test.ts
-│       └── search-spaces.tool.test.ts
+│       ├── search-spaces.tool.test.ts
+│       └── space-hardware.test.ts
 ├── .dockerignore
 ├── .env.example
 ├── .gitattributes

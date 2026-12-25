@@ -1,7 +1,7 @@
 {
   "manifest_version": "0.3",
   "name": "huggingface-hub-mcp-server",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Search Hugging Face models, datasets, and Spaces; check licenses and model lineage; read repository metadata, cards, and files via MCP. STDIO or Streamable HTTP.",
   "author": {
     "name": "cyanheads"
