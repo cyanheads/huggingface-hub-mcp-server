@@ -52,10 +52,12 @@ import {
   downloadOutput,
   MAX_CHARS,
   optionalFlag,
+  optionalNumber,
   optionalText,
   repoIdInput,
   repoOutput,
   repoTypeInput,
+  wholeNumber,
 } from '../schema-helpers.js';
 import { hardwareLine, hardwareOutput, readHardware } from '../space-hardware.js';
 
@@ -68,7 +70,7 @@ function group(title: string, ...lines: readonly string[]): string | undefined {
 export const getRepo = tool('hfhub_get_repo', {
   title: 'Get Hub repository',
   description:
-    "Read one public model, dataset, or Space on the Hugging Face Hub: declared license and its link, current commit, size, likes, papers, and tags. Models and datasets add gating, downloads, and languages. Models also add task, library, parameter counts, base models, a newer version the author names, training datasets, counts of derived models, and the hosted APIs that serve the model. Datasets also add tasks, row-count bucket, modalities, and formats. Spaces add SDK and version, entry file, running state, app URL, linked models and datasets, and hardware with its specifications, price, and sleep time. Set security_scan to true to include files the Hub's malware and pickle scanners flagged, and evaluation_results to true for the benchmark scores of a model or the leaderboard of a benchmark dataset. For a dataset, set dataset_structure to true for its configurations, splits, and row counts, and config to one configuration for its columns and their types; both come from the Hub's dataset viewer. Languages, linked models, and linked datasets can run to hundreds, so each shows its first 50 values unless full_lists is true. An old or re-cased ID resolves to the current one. Read the README with hfhub_read_card, a license or configuration file with hfhub_read_file, and list files with hfhub_list_files.",
+    "Read one public model, dataset, or Space on the Hugging Face Hub: declared license and its link, main branch commit, Hub-reported storage, likes, papers, and tags. Models and datasets add gating, downloads, and languages. Models also add task, primary library, parameter counts, base models, a newer version the author names, training datasets, counts of derived models, and the hosted APIs that serve the model. Datasets also add tasks, row-count bucket, modalities, and formats. Spaces add configured SDK and version, entry file, runtime state and reported commit, app URL, linked models and datasets, and hardware with its specifications, price, and sleep time. Set security_scan to true to include files the Hub's malware and pickle scanners flagged, and evaluation_results to true for the benchmark scores of a model or the leaderboard of a benchmark dataset. For a dataset, set dataset_structure to true for its configurations, splits, and row counts, and config to one configuration for its columns and their types; both come from the Hub's dataset viewer. Languages, linked models, and linked datasets can run to hundreds, so each shows its first 50 values unless full_lists is true. An old or re-cased ID resolves to the current one. Read the README with hfhub_read_card, a license or configuration file with hfhub_read_file, and list files with hfhub_list_files.",
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     repo_type: repoTypeInput,
@@ -85,6 +87,9 @@ export const getRepo = tool('hfhub_get_repo', {
     evaluation_limit: countLimit(undefined, 25).describe(
       'Results or leaderboard rows to return. total_count says how many there are.',
     ),
+    evaluation_offset: optionalNumber(wholeNumber(0).default(0)).describe(
+      'Scores to skip. Pass next_offset from evaluation_results or leaderboard with the same request. This alone reads no scores. Tied scores can change order when the list refreshes. To compare across pages, omit evaluation_offset and set evaluation_limit to total_count. Check for a new next_offset.',
+    ),
     leaderboard_task: optionalText(MAX_CHARS.filterValue, plainValue).describe(
       "Datasets only: the task whose leaderboard to read, exactly as the dataset's eval.yaml or a model's evaluation_results give it. Works without evaluation_results. Omit to let the Hub choose the task.",
     ),
@@ -99,6 +104,9 @@ export const getRepo = tool('hfhub_get_repo', {
       ),
     config_limit: countLimit(undefined, 25).describe(
       'Configurations to list with dataset_structure, and names of failed and of pending ones. total_count, failed_count, and pending_count say how many there are.',
+    ),
+    config_offset: optionalNumber(wholeNumber(0).default(0)).describe(
+      'With dataset_structure, skip this many entries in each of configurations, failed, and pending. Pass its next_offset to continue. The lists can change between reads. Does not affect config_details.',
     ),
   }),
   output: z.object({
@@ -135,10 +143,10 @@ export const getRepo = tool('hfhub_get_repo', {
       .number()
       .optional()
       .describe(
-        'Everything the repository stores across all revisions, often several times the size of one. hfhub_list_files gives the size of one revision.',
+        'Hub-reported storage in bytes. It can omit regular Git files, be zero on a populated repository or exceed the size of one revision. For one revision, see folder_bytes from hfhub_list_files at the root.',
       ),
     task: z.string().optional().describe('Primary task of the model.'),
-    library: z.string().optional().describe('Library the model is made for.'),
+    library: z.string().optional().describe('Primary library, when the Hub reports it.'),
     parameter_count: z
       .number()
       .optional()
@@ -248,7 +256,7 @@ export const getRepo = tool('hfhub_get_repo', {
       .number()
       .optional()
       .describe("Size of the files on the dataset's main branch."),
-    sdk: z.string().optional().describe('SDK the Space is built on.'),
+    sdk: z.string().optional().describe('Configured SDK, when the Hub reports it.'),
     sdk_version: z.string().optional().describe('Version of the SDK.'),
     app_file: z
       .string()
@@ -259,6 +267,12 @@ export const getRepo = tool('hfhub_get_repo', {
       .optional()
       .describe(
         'Running state of the Space as the Hub reports it, such as RUNNING, SLEEPING, PAUSED, or RUNTIME_ERROR.',
+      ),
+    runtime_commit: z
+      .string()
+      .optional()
+      .describe(
+        'Commit reported by the Space runtime, even when stopped. It can differ from commit, the head of main.',
       ),
     hardware: z.string().optional().describe('Hardware the Space is set to run on.'),
     ...hardwareOutput,
@@ -325,13 +339,13 @@ export const getRepo = tool('hfhub_get_repo', {
       .boolean()
       .optional()
       .describe(
-        'True when evaluation_limit left scores out or config_limit left configurations out. Absent otherwise.',
+        'True when evaluation_results, leaderboard, or dataset_structure has a next_offset. Absent otherwise.',
       ),
     notice: z
       .string()
       .optional()
       .describe(
-        'What a missing or custom license, a gated repository, or a newer version means for the next step, which lists are shown in part or may be cut, how far scores and row counts can be relied on, which of them are not shown and why, or that a part you asked for, or the price of the hardware of a Space, could not be read.',
+        'What a missing or custom license, gating, a newer version or a different Space runtime commit means for the next step. Explains which lists may be cut, how to interpret scores and row counts, what was omitted and why, and when a requested detail or hardware price was unavailable.',
       ),
   },
   enrichmentTrailer: { truncated: { label: 'Truncated' } },
@@ -395,19 +409,35 @@ export const getRepo = tool('hfhub_get_repo', {
         `The license is "other": the terms are the author's own. See license_name and license_link, and read a license file in this repository with hfhub_read_file.`,
       isGated(record.gated) &&
         'This repository is gated. Its metadata, README, and file list are readable here; its other files and its branches and tags are not, and need approval on huggingface.co.',
+      record.commit !== undefined &&
+        record.runtime_commit !== undefined &&
+        record.commit !== record.runtime_commit &&
+        'The Space runtime reports a different commit from main. Card metadata here describes main. To inspect the reported build where accessible, pass runtime_commit as revision to hfhub_read_card, hfhub_list_files or hfhub_read_file.',
       longListsNotice(shown),
       input.security_scan &&
         scan === undefined &&
         'The security scan could not be read. Call hfhub_get_repo again to retry.',
       evaluation.notice,
+      input.evaluation_offset > 0 &&
+        !(input.evaluation_results && repo.type !== 'space') &&
+        !(input.leaderboard_task !== undefined && repo.type === 'dataset') &&
+        'evaluation_offset was ignored. Request scores with evaluation_results on a model or dataset, or leaderboard_task on a dataset.',
       hardware.notice,
       structure.notice,
+      input.config_offset > 0 &&
+        !(input.dataset_structure && repo.type === 'dataset') &&
+        'config_offset was ignored. Set dataset_structure to true on a dataset to page its configurations.',
       // Last, because the fragments before it speak of this repository and this one names another.
       record.newer_version !== undefined &&
         `The author names ${escapeMarkdownInline(record.newer_version)} as a newer version of this model. To see whether another follows it, call hfhub_get_repo with that ID.`,
     );
     if (notice) ctx.enrich.notice(notice);
-    if (evaluation.isCut || structure.isCut) ctx.enrich({ truncated: true });
+    if (
+      evaluation.fields?.evaluation_results?.next_offset !== undefined ||
+      evaluation.fields?.leaderboard?.next_offset !== undefined ||
+      structure.fields?.dataset_structure?.next_offset !== undefined
+    )
+      ctx.enrich({ truncated: true });
 
     return {
       ...shown,
@@ -459,7 +489,7 @@ export const getRepo = tool('hfhub_get_repo', {
             'Parameters in one GGUF file': result.gguf?.file_parameter_count,
             Rows: code(result.size_category),
             'Main branch size': bytes(result.main_branch_bytes),
-            'Stored across all revisions': bytes(result.stored_bytes_all_revisions),
+            'Hub-reported storage': bytes(result.stored_bytes_all_revisions),
           }),
           fieldLine(activityFields(result)),
         ),
@@ -467,17 +497,18 @@ export const getRepo = tool('hfhub_get_repo', {
           'Lineage and structure',
           fieldLine({
             Task: result.task,
-            Library: result.library,
+            'Primary library': result.library,
             'GGUF architecture': result.gguf?.architecture,
             'GGUF context length': result.gguf?.context_length,
             Tasks: result.tasks,
             Subtasks: result.subtasks,
             Modalities: result.modalities,
             Formats: result.formats,
-            SDK: result.sdk,
+            'Configured SDK': result.sdk,
             'SDK version': result.sdk_version,
             'Entry file': result.app_file,
             State: result.runtime_stage,
+            'Runtime commit': code(result.runtime_commit),
             Hardware: result.hardware,
             App: link('app', result.app_url),
           }),

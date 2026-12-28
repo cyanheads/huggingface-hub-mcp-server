@@ -53,7 +53,7 @@ const TASK_SOURCES =
 const UNTAGGED =
   'The Hub returned no results, and this dataset is not tagged benchmark:official, as the datasets with a leaderboard are. Find those with hfhub_search_datasets and that tag in tags.';
 const partOf = (shown: number, total: number) =>
-  `${total - shown} of ${total} results are left out; set evaluation_limit to ${total} for all.`;
+  `${total - shown} of ${total} results remain. Set evaluation_offset to ${shown} for the next page.`;
 const unreadable = (files: number) =>
   `The Hub could not read ${files} of this model's result files. Scores in them are left out.`;
 
@@ -125,14 +125,55 @@ describe('without the inputs that ask for scores', () => {
 });
 
 describe("a model's results", () => {
+  it.each(['', ' \n ', 31, {}])('keeps the score without a pin for %j', async (revision) => {
+    const dataset = { id: 'a/b', task_id: 'overall', revision };
+    const evalResults = [{ data: { dataset, value: 0 } }];
+    answerModel(json(OPEN), json({ id: REPO, evalResults }));
+    const data = await read({ ...MODEL, ...ASKED });
+    expect(data.evaluation_results?.results).toStrictEqual([
+      { benchmark: 'a/b', task: 'overall', value: 0 },
+    ]);
+    expect(data.notice).toBe(CLAIMS);
+  });
+
+  it('keeps the submitted revision with its score across pages of the same benchmark', async () => {
+    const score = (task_id: string, revision?: string) => ({
+      data: { dataset: { id: 'a/b', task_id, revision }, value: 1 },
+    });
+    const evalResults = [score('a', 'v1'), { error: 'bad' }, score('b'), score('a', 'refs/pr/2')];
+    answerModel(json({ ...OPEN, sha: 'model' }), json({ id: REPO, evalResults }));
+    const revisions = ['v1', undefined, 'refs/pr/2'];
+    for (const [evaluation_offset, revision] of revisions.entries()) {
+      const page = await read({ ...MODEL, ...ASKED, evaluation_limit: 1, evaluation_offset });
+      const result = page.evaluation_results?.results[0];
+      expect(result?.benchmark_revision).toBe(revision);
+      expect(result?.task).toBe(evaluation_offset === 1 ? 'b' : 'a');
+      expect(page.notice).toContain(`${CLAIMS} ${unreadable(1)}`);
+    }
+    const past = await read({ ...MODEL, ...ASKED, evaluation_limit: 1, evaluation_offset: 3 });
+    expect(past.evaluation_results?.results).toEqual([]);
+    expect(past.notice).not.toContain(CLAIMS);
+    expect(hub.requests()).toHaveLength(2);
+  });
+
+  it('counts only scores toward the limit when the first file is unreadable', async () => {
+    const { evalResults } = manyResults(3);
+    answerModel(json(OPEN), json({ id: REPO, evalResults: [{ error: 'bad' }, ...evalResults] }));
+    const data = await read({ ...MODEL, ...ASKED, evaluation_limit: 1 });
+    expect(data.evaluation_results).toMatchObject({ total_count: 3, results: [{ value: 0 }] });
+    expect(data.notice).toContain(unreadable(1));
+  });
+
   it('have every field the Hub sends, and none it leaves out', async () => {
     answerModel(json(OPEN), json(evaluationModel));
     const data = await read({ ...MODEL, ...ASKED });
     expect(data.evaluation_results).toStrictEqual({
+      offset: 0,
       total_count: 3,
       results: [
         {
           benchmark: 'example-org/movebench',
+          benchmark_revision: '385bfb09831f745e6b8cd358456fb4b15c7c2085',
           task: 'overall',
           date: '2026-12-07T06:16:13.000Z',
           value: 0.832249,
@@ -194,14 +235,14 @@ describe("a model's results", () => {
   it('are an empty list, without a notice, when it has none', async () => {
     answerModel(json(OPEN), json({ id: REPO }));
     const data = await read({ ...MODEL, ...ASKED });
-    expect(data.evaluation_results).toStrictEqual({ total_count: 0, results: [] });
+    expect(data.evaluation_results).toStrictEqual({ offset: 0, total_count: 0, results: [] });
     expect(data).not.toHaveProperty('notice');
   });
 
   it('are an empty list with the files counted when the Hub could read none', async () => {
     answerModel(json(OPEN), json({ id: REPO, evalResults: [{ error: 'a' }, { error: 'b' }] }));
     const data = await read({ ...MODEL, ...ASKED });
-    expect(data.evaluation_results).toStrictEqual({ total_count: 0, results: [] });
+    expect(data.evaluation_results).toStrictEqual({ offset: 0, total_count: 0, results: [] });
     expect(data.notice).toBe(unreadable(2));
   });
 
@@ -234,6 +275,7 @@ describe('a leaderboard', () => {
     answerDataset(json(BENCHMARK), json(leaderboard));
     const data = await read({ ...DATASET, ...ASKED });
     expect(data.leaderboard).toStrictEqual({
+      offset: 0,
       total_count: 3,
       lower_is_better: false,
       rows: [
@@ -336,6 +378,7 @@ describe('a leaderboard', () => {
     const data = await read({ ...DATASET, ...ASKED, ...inputs });
     expect(data.leaderboard).toStrictEqual({
       ...('leaderboard_task' in inputs && { task: inputs.leaderboard_task }),
+      offset: 0,
       total_count: 0,
       rows: [],
     });
@@ -565,13 +608,14 @@ describe('text that submitters write', () => {
   it.each([ADDRESS, 'javascript:alert(1)', HOSTILE_LINE, ''])(
     'is unchanged on both surfaces of a result, with the source %j',
     async (url) => {
-      const dataset = { id: HOSTILE_TEXT, task_id: HOSTILE_TEXT };
+      const dataset = { id: HOSTILE_TEXT, task_id: HOSTILE_TEXT, revision: HOSTILE_TEXT };
       const data = { dataset, value: 1, date: HOSTILE_TEXT, notes: HOSTILE_TEXT };
       const evalResults = [{ ...claim, data: { ...data, source: source(url) } }];
       answerModel(json(OPEN), json({ id: REPO, evalResults }));
       expect((await read({ ...MODEL, ...ASKED })).evaluation_results?.results).toStrictEqual([
         {
           benchmark: HOSTILE_TEXT,
+          benchmark_revision: HOSTILE_TEXT,
           task: HOSTILE_TEXT,
           date: HOSTILE_TEXT,
           value: 1,
@@ -597,7 +641,48 @@ describe('text that submitters write', () => {
 });
 
 describe('arguments', () => {
+  it.each(['model', 'dataset'] as const)('walks a %s across cached score pages', async (type) => {
+    if (type === 'model') answerModel(json(OPEN), json(manyResults(53)));
+    else answerDataset(json(BENCHMARK), json(manyRows(53)));
+    const args =
+      type === 'model' ? { ...MODEL, ...ASKED } : { ...DATASET, leaderboard_task: 'main' };
+    for (const [start, first, length, next] of [
+      ['', 0, 25, 25],
+      ['25', 25, 25, 50],
+      [50, 50, 3, undefined],
+      [53, 53, 0, undefined],
+      [100, 100, 0, undefined],
+    ] as const) {
+      const data = await read({ ...args, evaluation_offset: start });
+      const page = data.evaluation_results ?? data.leaderboard;
+      expect(page).toMatchObject({ total_count: 53, offset: first });
+      expect(page?.next_offset).toBe(next);
+      expect(data.truncated).toBe(next ? true : undefined);
+      const indices =
+        data.evaluation_results?.results.map(({ value }) => value) ??
+        data.leaderboard?.rows.map(({ rank }) => rank - 1);
+      expect(indices).toEqual(Array.from({ length }, (_, index) => first + index));
+      if (next) expect(data.notice).toContain(`evaluation_offset to ${next}`);
+      if (length) expect(data.notice).toContain(CLAIMS);
+      else {
+        expect(data.notice).toContain('evaluation_offset to 0');
+        expect(data.notice).not.toContain('has no result');
+      }
+    }
+    expect(hub.requests()).toHaveLength(2);
+  });
+
+  it.each([MODEL, DATASET, SPACE])('ignores both offsets alone on $repo_type', async (args) => {
+    hub.answer(`/api/${args.repo_type}s/${REPO}`, json({ ...OPEN, cardData: { license: 'mit' } }));
+    const data = await read({ ...args, evaluation_offset: 1, config_offset: 2 });
+    expect(data.notice).toContain('evaluation_offset was ignored');
+    expect(data.notice).toContain('config_offset was ignored');
+    expect(hub.requests()).toHaveLength(1);
+  });
+
   it.each([
+    [{ evaluation_offset: -1 }, 'evaluation_offset'],
+    [{ evaluation_offset: 2.5 }, 'evaluation_offset'],
     [{ evaluation_limit: 0 }, 'evaluation_limit'],
     [{ evaluation_limit: 1.5 }, 'evaluation_limit'],
     [{ evaluation_limit: 'all' }, 'evaluation_limit'],

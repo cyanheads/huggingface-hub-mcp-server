@@ -98,7 +98,7 @@ const GROUPS: Record<string, Record<string, string>> = {
     gguf_file_parameter_count: 'Parameters in one GGUF file',
     size_category: 'Rows',
     main_branch_bytes: 'Main branch size',
-    stored_bytes_all_revisions: 'Stored across all revisions',
+    stored_bytes_all_revisions: 'Hub-reported storage',
     downloads_30d: 'Downloads (30 days)',
     downloads_all_time: 'Downloads (all time)',
     likes: 'Likes',
@@ -108,17 +108,18 @@ const GROUPS: Record<string, Record<string, string>> = {
   },
   'Lineage and structure': {
     task: 'Task',
-    library: 'Library',
+    library: 'Primary library',
     gguf_architecture: 'GGUF architecture',
     gguf_context_length: 'GGUF context length',
     tasks: 'Tasks',
     subtasks: 'Subtasks',
     modalities: 'Modalities',
     formats: 'Formats',
-    sdk: 'SDK',
+    sdk: 'Configured SDK',
     sdk_version: 'SDK version',
     app_file: 'Entry file',
     runtime_stage: 'State',
+    runtime_commit: 'Runtime commit',
     hardware: 'Hardware',
     app_url: 'App',
     base_model_relation: 'Base model relation',
@@ -294,7 +295,7 @@ describe('definition', () => {
       name: 'hfhub_get_repo',
       title: 'Get Hub repository',
       description:
-        "Read one public model, dataset, or Space on the Hugging Face Hub: declared license and its link, current commit, size, likes, papers, and tags. Models and datasets add gating, downloads, and languages. Models also add task, library, parameter counts, base models, a newer version the author names, training datasets, counts of derived models, and the hosted APIs that serve the model. Datasets also add tasks, row-count bucket, modalities, and formats. Spaces add SDK and version, entry file, running state, app URL, linked models and datasets, and hardware with its specifications, price, and sleep time. Set security_scan to true to include files the Hub's malware and pickle scanners flagged, and evaluation_results to true for the benchmark scores of a model or the leaderboard of a benchmark dataset. For a dataset, set dataset_structure to true for its configurations, splits, and row counts, and config to one configuration for its columns and their types; both come from the Hub's dataset viewer. Languages, linked models, and linked datasets can run to hundreds, so each shows its first 50 values unless full_lists is true. An old or re-cased ID resolves to the current one. Read the README with hfhub_read_card, a license or configuration file with hfhub_read_file, and list files with hfhub_list_files.",
+        "Read one public model, dataset, or Space on the Hugging Face Hub: declared license and its link, main branch commit, Hub-reported storage, likes, papers, and tags. Models and datasets add gating, downloads, and languages. Models also add task, primary library, parameter counts, base models, a newer version the author names, training datasets, counts of derived models, and the hosted APIs that serve the model. Datasets also add tasks, row-count bucket, modalities, and formats. Spaces add configured SDK and version, entry file, runtime state and reported commit, app URL, linked models and datasets, and hardware with its specifications, price, and sleep time. Set security_scan to true to include files the Hub's malware and pickle scanners flagged, and evaluation_results to true for the benchmark scores of a model or the leaderboard of a benchmark dataset. For a dataset, set dataset_structure to true for its configurations, splits, and row counts, and config to one configuration for its columns and their types; both come from the Hub's dataset viewer. Languages, linked models, and linked datasets can run to hundreds, so each shows its first 50 values unless full_lists is true. An old or re-cased ID resolves to the current one. Read the README with hfhub_read_card, a license or configuration file with hfhub_read_file, and list files with hfhub_list_files.",
       annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     });
   });
@@ -321,10 +322,12 @@ describe('definition', () => {
       security_scan: described({ type: 'boolean', default: false }),
       evaluation_results: described({ type: 'boolean', default: false }),
       evaluation_limit: described({ type: 'integer', minimum: 1, default: 25 }),
+      evaluation_offset: described({ type: 'integer', minimum: 0, default: 0 }),
       leaderboard_task: described({ type: 'string', maxLength: 200 }),
       dataset_structure: described({ type: 'boolean', default: false }),
       config: described({ type: 'string', maxLength: 200 }),
       config_limit: described({ type: 'integer', minimum: 1, default: 25 }),
+      config_offset: described({ type: 'integer', minimum: 0, default: 0 }),
     });
   });
 });
@@ -508,11 +511,11 @@ describe('a model', () => {
         '**License:** llama3.1 | **Gated:** manual | **Disabled:** false',
         '',
         '### Size and use',
-        '**Parameters:** 8030261312 | **Parameters by dtype:** BF16 8030261248, I64 64 | **Safetensors size:** 16060580326 bytes | **Stored across all revisions:** 32123357950 bytes',
+        '**Parameters:** 8030261312 | **Parameters by dtype:** BF16 8030261248, I64 64 | **Safetensors size:** 16060580326 bytes | **Hub-reported storage:** 32123357950 bytes',
         '**Downloads (30 days):** 3433388 | **Downloads (all time):** 198781986 | **Likes:** 8490 | **Trending score:** 41 | **Created:** 2024-07-18T08:56:00.000Z | **Modified:** 2024-09-25T17:00:57.000Z',
         '',
         '### Lineage and structure',
-        '**Task:** text-generation | **Library:** transformers',
+        '**Task:** text-generation | **Primary library:** transformers',
         '**Base model relation:** finetune | **Base models:** meta-llama/Llama-3.1-8B | **Training datasets:** none | **Derived models:** adapter 3177, merge 106, quantized 1026, drafter 0, finetune 3325',
         '**Languages:** en, de, th | **arXiv IDs:** none | **DOIs:** none',
         '',
@@ -739,6 +742,50 @@ describe('a dataset', () => {
 });
 
 describe('a Space', () => {
+  it('does not compare the runtime to a blank main commit', async () => {
+    const { data } = await readRecord({ id: REPO, sha: ' ', runtime: { sha: 'old' } }, 'space');
+    expect(data).toMatchObject({ runtime_commit: 'old', notice: NO_LICENSE });
+    expect(data).not.toHaveProperty('commit');
+  });
+
+  it.each(['', ' \n ', false, {}])('keeps the record without a runtime pin for %j', async (sha) => {
+    const runtime = { stage: 'PAUSED', sha };
+    const { data } = await readRecord({ id: REPO, sha: 'head', runtime }, 'space');
+    expect(data).toMatchObject({ commit: 'head', runtime_stage: 'PAUSED', notice: NO_LICENSE });
+    expect(data).not.toHaveProperty('runtime_commit');
+  });
+
+  it.each(['RUNNING', 'PAUSED'])('distinguishes main from the runtime when %s', async (stage) => {
+    const main = '2e641f4f85ed817c3cc7fddfb08c21eb2b7b54e7';
+    const runtime = { stage, sha: '6a8efeb11a3aa772398a545f04b8eed84adf445a' };
+    const { data, blocks } = await readRecord(
+      { id: REPO, sha: main, runtime, usedStorage: 0, cardData: { app_file: 'main.py' } },
+      'space',
+    );
+    expect(data).toMatchObject({
+      commit: main,
+      runtime_commit: '6a8efeb11a3aa772398a545f04b8eed84adf445a',
+      runtime_stage: stage,
+      app_file: 'main.py',
+      stored_bytes_all_revisions: 0,
+      notice: `${NO_LICENSE} The Space runtime reports a different commit from main. Card metadata here describes main. To inspect the reported build where accessible, pass runtime_commit as revision to hfhub_read_card, hfhub_list_files or hfhub_read_file.`,
+    });
+    expect(blocks[0]).toContain('**Hub-reported storage:** 0 bytes');
+    expect(hub.requests()).toHaveLength(1);
+  });
+
+  it.each([
+    ['main', undefined, 'runtime'],
+    ['runtime', 'main', undefined],
+    ['both', undefined, undefined],
+  ])('does not compare revisions when %s is missing', async (_case, sha, runtimeCommit) => {
+    const runtime = { stage: 'RUNNING', sha: runtimeCommit };
+    const { data } = await readRecord({ id: REPO, sha, runtime }, 'space');
+    expect(data.commit).toBe(sha);
+    expect(data.runtime_commit).toBe(runtimeCommit);
+    expect(data.notice).toBe(NO_LICENSE);
+  });
+
   it('has its SDK, entry file, state, hardware, address, and links', async () => {
     const { blocks, data } = await readRecord(recordSpace, 'space');
     expect(data).toStrictEqual({
@@ -763,6 +810,7 @@ describe('a Space', () => {
       sdk_version: '5.24.0',
       app_file: 'app.py',
       runtime_stage: 'RUNNING',
+      runtime_commit: '0000000000000000000000000000000000000051',
       hardware: 'zero-a10g',
       hardware_details: { label: 'ZeroGPU', cpu: 'Dynamic resources', usd_per_minute: 0 },
       sleep_after_seconds: 172_800,
@@ -1504,6 +1552,7 @@ describe('text that looks like Markdown', () => {
       datasets: [HOSTILE_TEXT, ...many('d', 199)],
       runtime: {
         stage: HOSTILE_TEXT,
+        sha: HOSTILE_TEXT,
         hardware: { requested: HOSTILE_TEXT },
         gcTimeout: null,
         replicas: { requested: 'auto' },

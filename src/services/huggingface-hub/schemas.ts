@@ -20,8 +20,14 @@ const BaseModelsSchema = z.object({
   models: maybe(z.array(NamedRepoSchema)),
 });
 
+/** Ignore unusable pins without losing the record or score. Keep a supplied ref verbatim. */
+export const RevisionSchema = maybe(z.string().refine((value) => value.trim() !== '')).catch(
+  undefined,
+);
+
 const RuntimeSchema = z.object({
   stage: maybe(z.string()),
+  sha: RevisionSchema,
   hardware: maybe(z.object({ requested: maybe(z.string()) })),
   domains: maybe(z.array(z.object({ domain: maybe(z.string()) }))),
   // Null says that the Space never sleeps, which is not the same as nothing said. A value of another kind says nothing, and must not cost the record.
@@ -82,7 +88,7 @@ const CardDataSchema = z.unknown().optional();
 
 const RecordShape = {
   disabled: maybe(z.boolean()),
-  sha: maybe(z.string()),
+  sha: RevisionSchema,
   usedStorage: maybe(z.number()),
   cardData: CardDataSchema,
 };

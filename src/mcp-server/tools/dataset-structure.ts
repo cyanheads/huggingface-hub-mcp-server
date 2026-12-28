@@ -65,6 +65,11 @@ export const structureOutput = {
     .object({
       ...sourceOutput,
       ...rowsOutput,
+      offset: z.number().describe('Requested zero-based position in each configuration list.'),
+      next_offset: z
+        .number()
+        .optional()
+        .describe('Pass as config_offset while any of the three lists has more entries.'),
       total_count: z
         .number()
         .describe('Configurations the viewer has counted. Failed and pending ones come on top.'),
@@ -93,7 +98,7 @@ export const structureOutput = {
     })
     .optional()
     .describe(
-      "The dataset's configurations (subsets) and splits with their rows, from the Hub's dataset viewer, when dataset_structure was true and it could be read. row_count here adds up the configurations it has counted.",
+      "The dataset's configurations (subsets) and splits with their rows, from the Hub's dataset viewer, when dataset_structure was true and it could be read. row_count sums all counted configurations across pages. Configurations can overlap.",
     ),
   config_details: z
     .object({
@@ -149,14 +154,13 @@ type StructureFields = z.infer<z.ZodObject<typeof structureOutput>>;
 interface StructureInput {
   config?: string | undefined;
   config_limit: number;
+  config_offset: number;
   dataset_structure: boolean;
 }
 
 /** What the structure adds to a result. */
 interface Structure {
   fields?: StructureFields;
-  /** Whether config_limit left names out. */
-  isCut?: boolean;
   notice?: string | undefined;
 }
 
@@ -254,6 +258,8 @@ function sizeNotice(size: DatasetSize): string | undefined {
     pending.length > 0 && `has yet to process (${pending.length})`,
   ].filter(Boolean);
   return joinNotices(
+    configurations.length > 1 &&
+      "Configurations can overlap, so the sum can count a row more than once. Quote a named configuration's row count.",
     unknown.length > 0 &&
       `Rows are unknown for the configurations that the dataset viewer ${unknown.join(' or ')}${configurations.length > 0 ? ', and row_count leaves them out' : ''}.`,
     namesOf(size).length === 0 && 'The dataset viewer lists no configurations of this dataset.',
@@ -274,28 +280,39 @@ function revisionNotice(
   return `The dataset viewer read commit ${codeSpan(other)} and this record is of ${codeSpan(commit)}, so its counts and columns can describe another version.`;
 }
 
-/** The first `limit` configurations of each kind, and how many that leaves out. */
-function cutSize({ configurations, failed, pending, ...rest }: DatasetSize, limit: number) {
+/** The same window in all three lists, until the longest runs out. */
+function cutSize(
+  { configurations, failed, pending, ...rest }: DatasetSize,
+  { config_limit, config_offset: offset }: StructureInput,
+) {
+  const end = offset + config_limit;
   const kinds = [
     { count: configurations.length, noun: 'configurations' },
     { count: failed.length, noun: 'failed configurations' },
     { count: pending.length, noun: 'pending configurations' },
   ];
-  const leftOut = kinds.filter(({ count }) => count > limit);
-  const longest = Math.max(...kinds.map(({ count }) => count));
+  const remaining = kinds
+    .filter(({ count }) => count > end)
+    .map(({ count, noun }) => `${count - end} of ${count} ${noun}`);
   return {
     fields: {
       ...rest,
+      offset,
+      ...(remaining.length > 0 && { next_offset: end }),
       total_count: configurations.length,
-      configurations: configurations.slice(0, limit),
+      configurations: configurations.slice(offset, end),
       failed_count: failed.length,
-      failed: failed.slice(0, limit),
+      failed: failed.slice(offset, end),
       pending_count: pending.length,
-      pending: pending.slice(0, limit),
+      pending: pending.slice(offset, end),
     },
-    notice:
-      leftOut.length > 0 &&
-      `${leftOut.map(({ count, noun }) => `${count - limit} of ${count} ${noun}`).join(' and ')} are left out; set config_limit to ${longest} for all.`,
+    notice: joinNotices(
+      remaining.length > 0 &&
+        `${remaining.join(' and ')} remain. Set config_offset to ${end} for the next page.`,
+      offset > 0 &&
+        kinds.every(({ count }) => offset >= count) &&
+        `config_offset ${offset} is outside all three configuration lists. Set config_offset to 0 to start again.`,
+    ),
   };
 }
 
@@ -366,7 +383,7 @@ export async function readStructure(
   const reads = await readParts(input, repo.repo_id, ctx);
   const details = reads.details?.value;
   const size = reads.size?.value;
-  const cut = size && cutSize(size, input.config_limit);
+  const cut = size && cutSize(size, input);
   const hint = nameHint(reads);
   // A name that is not among those the viewer lists is wrong, which leaves nothing to look up.
   const isMisnamed = hint !== undefined && size !== undefined;
@@ -375,7 +392,6 @@ export async function readStructure(
     (reads.size && (!size || size.failed.length + size.pending.length > 0));
 
   return {
-    isCut: Boolean(cut?.notice),
     fields: {
       ...(cut && { dataset_structure: cut.fields }),
       ...(details && {
@@ -429,11 +445,14 @@ const unlessEmpty = (names: readonly string[]) => (names.length > 0 ? names : un
 /** The lines of a dataset's configurations. */
 export const structureLines = (structure: Shown<'dataset_structure'>): string[] => [
   fieldLine({
-    ...rowFields(structure),
+    [structure.total_count > 1 ? 'Sum of rows' : 'Rows']: structure.row_count,
+    'Estimated rows': structure.estimated_row_count,
     ...sourceFields(structure),
     Configurations: structure.total_count,
     Failed: structure.failed_count,
     Pending: structure.pending_count,
+    Offset: structure.offset,
+    'Next offset': structure.next_offset,
   }),
   ...structure.configurations.map(
     (configuration) =>

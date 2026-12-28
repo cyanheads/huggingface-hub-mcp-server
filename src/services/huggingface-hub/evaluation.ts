@@ -5,7 +5,7 @@
 
 import { z } from '@cyanheads/mcp-ts-core';
 import { dropUndefined } from './normalize.js';
-import { maybe } from './schemas.js';
+import { maybe, RevisionSchema } from './schemas.js';
 
 /** Who a score is from also comes with profiles of people, which are left unread. */
 const SourceSchema = maybe(z.object({ name: maybe(z.string()), url: maybe(z.string()) }));
@@ -13,7 +13,7 @@ const SourceSchema = maybe(z.object({ name: maybe(z.string()), url: maybe(z.stri
 /** One result file of a model that the Hub could read. */
 const ScoredResultSchema = z.object({
   data: z.object({
-    dataset: z.object({ id: z.string(), task_id: z.string() }),
+    dataset: z.object({ id: z.string(), task_id: z.string(), revision: RevisionSchema }),
     value: z.number(),
     date: maybe(z.string()),
     notes: maybe(z.string()),
@@ -62,6 +62,8 @@ export interface ScoreClaim {
 export interface EvaluationResult extends ScoreClaim {
   /** ID of the benchmark dataset. */
   benchmark: string;
+  /** Dataset revision named by the submitter for this score. */
+  benchmark_revision?: string;
   /** ISO 8601, with or without a time. */
   date?: string;
   task: string;
@@ -105,6 +107,7 @@ export function toModelEvaluation({ evalResults = [] }: HubModelEvaluation): Mod
       dropUndefined({
         benchmark: data.dataset.id,
         task: data.dataset.task_id,
+        benchmark_revision: data.dataset.revision,
         date: data.date,
         ...toClaim({ ...data, pullRequest, verified }),
       }),

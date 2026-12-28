@@ -25,6 +25,8 @@ const HARDWARE = {
 };
 const STRUCTURE = {
   ...SOURCE,
+  offset: 'Offset',
+  next_offset: 'Next offset',
   total_count: 'Configurations',
   failed_count: 'Failed',
   pending_count: 'Pending',
@@ -64,7 +66,7 @@ export function shownExtras(data: Extras): Record<string, ShownScores> {
     groups['Dataset structure'] = {
       fields: shownAs(
         { ...fields, ...(failed.length > 0 && { failed }), ...(pending.length > 0 && { pending }) },
-        STRUCTURE,
+        fields.total_count > 1 ? { ...STRUCTURE, row_count: 'Sum of rows' } : STRUCTURE,
       ),
       rows: configurations.map(({ splits, ...configuration }) =>
         shownAs(

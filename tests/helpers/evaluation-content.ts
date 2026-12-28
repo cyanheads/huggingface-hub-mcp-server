@@ -17,16 +17,27 @@ const CLAIM_LABELS = {
   source_name: 'Source',
   source_url: 'Source link',
 };
-const RESULT_LABELS = { benchmark: 'Benchmark', task: 'Task', date: 'Date', ...CLAIM_LABELS };
+const RESULT_LABELS = {
+  benchmark: 'Benchmark',
+  task: 'Task',
+  benchmark_revision: 'Benchmark revision',
+  date: 'Date',
+  ...CLAIM_LABELS,
+};
 const ROW_LABELS = {
   rank: 'Rank',
   model_id: 'Model',
   parameter_count: 'Parameters',
   ...CLAIM_LABELS,
 };
-const LEADERBOARD_LABELS = {
-  task: 'Task',
+const PAGE_LABELS = {
+  offset: 'Offset',
+  next_offset: 'Next offset',
   total_count: 'Results',
+};
+const LEADERBOARD_LABELS = {
+  ...PAGE_LABELS,
+  task: 'Task',
   lower_is_better: 'Lower is better',
 };
 
@@ -48,9 +59,10 @@ export function shownScores(data: EvaluationFields): Record<string, ShownScores>
   const { evaluation_results, leaderboard } = data;
   const groups: Record<string, ShownScores> = {};
   if (evaluation_results) {
+    const { results, ...fields } = evaluation_results;
     groups['Evaluation results'] = {
-      fields: { Results: String(evaluation_results.total_count) },
-      rows: evaluation_results.results.map((result) => ofScore(result, RESULT_LABELS)),
+      fields: shownAs(fields, PAGE_LABELS),
+      rows: results.map((result) => ofScore(result, RESULT_LABELS)),
     };
   }
   if (leaderboard) {

@@ -102,10 +102,12 @@ const TOOLS: Record<ToolName, { inputs: string[]; required?: string[]; title: st
       'security_scan',
       'evaluation_results',
       'evaluation_limit',
+      'evaluation_offset',
       'leaderboard_task',
       'dataset_structure',
       'config',
       'config_limit',
+      'config_offset',
     ],
     required: ['repo_type', 'repo_id'],
   },
@@ -159,7 +161,11 @@ interface ListedTool {
   };
   name: string;
   /** The root's `anyOf` holds what a result requires, then what a failure does. */
-  outputSchema: { anyOf: { required: string[] }[]; [keyword: string]: unknown };
+  outputSchema: {
+    anyOf: { required: string[] }[];
+    properties: Record<string, { description?: string }>;
+    [keyword: string]: unknown;
+  };
   title: string;
 }
 
@@ -424,6 +430,31 @@ describe('over stdio', () => {
 
   it('lists the nine tools of the design, in its order', () => {
     expect(tools.map(({ name }) => name)).toEqual(TOOL_NAMES);
+  });
+
+  it('describes SDK tag differences only on Space search', () => {
+    const noticeOf = (name: ToolName) =>
+      tools.find((tool) => tool.name === name)?.outputSchema.properties.notice?.description;
+    expect(noticeOf('hfhub_search_spaces')).toContain('SDK tag');
+    for (const name of ['hfhub_search_models', 'hfhub_search_datasets'] as const) {
+      expect(noticeOf(name)).toContain('language');
+      expect(noticeOf(name)).not.toContain('SDK');
+    }
+  });
+
+  it('retains the caveats about prices, counts and revisions in the record notice', () => {
+    const record = tools.find(({ name }) => name === 'hfhub_get_repo')?.outputSchema.properties
+      .notice?.description;
+    expect(record).toContain('hardware price');
+    expect(record).toContain('runtime commit');
+    expect(record).toContain('scores');
+    expect(record).toContain('row counts');
+  });
+
+  it('explains what can change between offset pages', () => {
+    const inputs = tools.find(({ name }) => name === 'hfhub_get_repo')?.inputSchema.properties;
+    expect.soft(inputs?.evaluation_offset?.description).toContain('Tied scores can change order');
+    expect.soft(inputs?.config_offset?.description).toContain('lists can change');
   });
 
   it.each(TOOL_NAMES)('describes %s', (name) => {

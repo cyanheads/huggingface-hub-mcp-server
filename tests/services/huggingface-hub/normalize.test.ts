@@ -732,6 +732,30 @@ describe('dataset records', () => {
 });
 
 describe('Space records', () => {
+  it.each(['', '  \t', 2, {}])('ignores an unusable runtime revision %j on both reads', (sha) => {
+    const space = { runtime: { stage: 'RUNNING', sha } };
+    expect(spaceRow(space).runtime_stage).toBe('RUNNING');
+    expect(spaceRecord(space)).not.toHaveProperty('runtime_commit');
+  });
+
+  it('keeps the main commit and a reported zero separate from the runtime and search rows', () => {
+    const space = { sha: 'main-sha', usedStorage: 0, runtime: { stage: 'PAUSED', sha: 'old' } };
+    expect(spaceRecord(space)).toMatchObject({ commit: 'main-sha', stored_bytes_all_revisions: 0 });
+    expect(spaceRow(space)).not.toHaveProperty('runtime_commit');
+    expect(spaceRecord({ usedStorage: null })).not.toHaveProperty('stored_bytes_all_revisions');
+  });
+
+  it('retains the revision reported even while paused and never infers one', () => {
+    const runtime = { stage: 'PAUSED', sha: '6a8efeb11a3aa772398a545f04b8eed84adf445a' };
+    expect(spaceRecord({ runtime })).toMatchObject({
+      runtime_stage: 'PAUSED',
+      runtime_commit: '6a8efeb11a3aa772398a545f04b8eed84adf445a',
+    });
+    expect(spaceRecord({ runtime })).not.toHaveProperty('commit');
+    const missing = spaceRecord({ sha: 'head', runtime: { sha: null } });
+    expect(missing).not.toHaveProperty('runtime_commit');
+  });
+
   it('reads a running Space', () => {
     const source: RecordSource = {
       repo_id: 'example-user/speech-demo',
@@ -757,6 +781,7 @@ describe('Space records', () => {
       short_description: 'Upgraded to v1.0!',
       sdk: 'gradio',
       runtime_stage: 'RUNNING',
+      runtime_commit: '0000000000000000000000000000000000000051',
       sdk_version: '5.24.0',
       app_file: 'app.py',
       // The hardware asked for, not the hardware it runs on now.

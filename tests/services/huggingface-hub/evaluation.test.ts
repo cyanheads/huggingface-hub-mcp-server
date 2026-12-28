@@ -24,11 +24,32 @@ const ROW = { rank: 1, modelId: ID, value: 1 };
 const NULLS = { notes: null, source: null };
 
 describe("a model's results", () => {
+  it('does not use a model or file revision as the benchmark revision', () => {
+    const evalResults = [{ ...SCORED, revision: 'file' }];
+    const model = readModel({ id: ID, sha: 'head', evalResults });
+    expect(model.results[0]).not.toHaveProperty('benchmark_revision');
+    const board = readBoard([{ ...ROW, revision: 'v1' }]);
+    expect(board.rows[0]).not.toHaveProperty('benchmark_revision');
+  });
+
+  it('keeps each task’s own revision on the same benchmark', () => {
+    const score = (task_id: string, revision: string | null) => ({
+      data: { dataset: { id: 'a/b', task_id, revision }, value: 0 },
+    });
+    const evalResults = [score('a', ' v1 '), score('b', null), score('a', 'refs/pr/22')];
+    expect(readModel({ id: ID, evalResults }).results).toStrictEqual([
+      { benchmark: 'a/b', task: 'a', benchmark_revision: ' v1 ', value: 0 },
+      { benchmark: 'a/b', task: 'b', value: 0 },
+      { benchmark: 'a/b', task: 'a', benchmark_revision: 'refs/pr/22', value: 0 },
+    ]);
+  });
+
   it('keep the order of the Hub, and count the files it could not read', () => {
     expect(readModel(evaluationModel)).toStrictEqual({
       results: [
         {
           benchmark: 'example-org/movebench',
+          benchmark_revision: '385bfb09831f745e6b8cd358456fb4b15c7c2085',
           task: 'overall',
           date: '2026-12-07T06:16:13.000Z',
           value: 0.832249,

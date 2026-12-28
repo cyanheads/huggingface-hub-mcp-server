@@ -6,7 +6,9 @@
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import viewer from '../fixtures/huggingface-hub/dataset-viewer.json' with { type: 'json' };
+import leaderboard from '../fixtures/huggingface-hub/leaderboard.json' with { type: 'json' };
 import recordDataset from '../fixtures/huggingface-hub/record-dataset.json' with { type: 'json' };
+import { shownScores, takeScores } from '../helpers/evaluation-content.js';
 import { shownExtras, takeExtras } from '../helpers/record-extras.js';
 import {
   type Answer,
@@ -51,6 +53,8 @@ const DECLARED =
 const PARTIAL =
   'The dataset viewer read only a part of this dataset, so row counts can be too low. estimated_row_count is its estimate of the whole; a count without one may be whole or not.';
 const FAILED = 'the read failed. Call hfhub_get_repo again in a minute to retry.';
+const OVERLAP =
+  "Configurations can overlap, so the sum can count a row more than once. Quote a named configuration's row count.";
 
 /** An answer of `/size`, where a number is a configuration's rows in one split. */
 const sizeOf = (
@@ -97,6 +101,20 @@ afterEach(() => {
 });
 
 describe('dataset_structure', () => {
+  it('keeps a zero aggregate when the viewer counted multiple empty configurations', async () => {
+    hub.answer(PATH, json(OPEN));
+    hub.answer(SIZE, json(sizeOf({ all: 0, part: 0 })));
+    const { data, text } = await read({ ...ASKED, config_limit: 1 });
+    expect(data.dataset_structure).toMatchObject({
+      total_count: 2,
+      row_count: 0,
+      configurations: [{ name: 'all', row_count: 0 }],
+    });
+    expect(text).toContain('**Sum of rows:** 0');
+    expect(text).toContain('**Rows:** 0');
+    expect(data.notice).toContain(OVERLAP);
+  });
+
   it('gives configurations and splits with their rows, and the commit they are of', async () => {
     hub.answer(PATH, json(OPEN));
     hub.answer(SIZE, recorded(viewer.size));
@@ -105,6 +123,7 @@ describe('dataset_structure', () => {
       revision: COMMIT,
       partial: false,
       row_count: 443_753,
+      offset: 0,
       total_count: 3,
       configurations: [
         {
@@ -142,7 +161,7 @@ describe('dataset_structure', () => {
       pending: [],
     });
     expect(data).not.toHaveProperty('config_details');
-    expect(data).not.toHaveProperty('notice');
+    expect(data.notice).toBe(OVERLAP);
     expect(data).not.toHaveProperty('truncated');
     expect(text).toContain('**Splits:** train 8551, validation 1043, test 1063');
     expect(sent()).toEqual([[`huggingface.co${PATH}`], [`${VIEWED}/size`, REPO]]);
@@ -165,7 +184,7 @@ describe('dataset_structure', () => {
     expect(search).not.toHaveProperty('estimated_row_count');
     expect(text).toContain('train 22770 (estimated 45548)');
     expect(data.notice).toBe(
-      `Rows are unknown for the configurations that the dataset viewer failed to process (1), and row_count leaves them out. ${PARTIAL}`,
+      `${OVERLAP} Rows are unknown for the configurations that the dataset viewer failed to process (1), and row_count leaves them out. ${PARTIAL}`,
     );
   });
 
@@ -247,12 +266,117 @@ describe('dataset_structure', () => {
     hub.answer(PATH, json({ ...OPEN, sha: OTHER }));
     hub.answer(SIZE, recorded(viewer.size));
     expect((await read(ASKED)).data.notice).toBe(
-      `The dataset viewer read commit \`${COMMIT}\` and this record is of \`${OTHER}\`, so its counts and columns can describe another version.`,
+      `${OVERLAP} The dataset viewer read commit \`${COMMIT}\` and this record is of \`${OTHER}\`, so its counts and columns can describe another version.`,
     );
   });
 });
 
 describe('config_limit', () => {
+  it('advances the two sections independently without paging details or losing warnings', async () => {
+    hub.answer(PATH, json(OPEN));
+    hub.answer(`${PATH}/leaderboard`, json(leaderboard));
+    hub.answer(SIZE, recorded(viewer.sizePartial));
+    hub.answer(INFO, recorded(viewer.infoPartial));
+    const args = {
+      ...ASKED,
+      leaderboard_task: 'main',
+      config: 'af',
+      config_limit: 1,
+      evaluation_limit: 1,
+    };
+    for (const [config_offset, evaluation_offset, configNext, scoreNext] of [
+      [' ', 0, 1, 1],
+      ['1', 2, 2, undefined],
+      [2, 1, undefined, 2],
+      [3, 3, undefined, undefined],
+    ] as const) {
+      const { data, text } = await read({ ...args, config_offset, evaluation_offset });
+      expect(takeScores(readMarkdown(text)).scores).toEqual(shownScores(data));
+      expect(data.dataset_structure).toMatchObject({
+        total_count: 3,
+        offset: Number(config_offset),
+        partial: true,
+        row_count: 81_351,
+        estimated_row_count: 239_924,
+      });
+      expect(data.dataset_structure?.next_offset).toBe(configNext);
+      expect(data.leaderboard).toMatchObject({
+        offset: evaluation_offset,
+        task: 'main',
+        total_count: 3,
+        lower_is_better: false,
+      });
+      expect(data.leaderboard?.next_offset).toBe(scoreNext);
+      expect(data.truncated).toBe(configNext || scoreNext ? true : undefined);
+      expect(data.config_details?.name).toBe('af');
+      expect(data.notice).toContain(OVERLAP);
+      expect(data.notice).toContain(PARTIAL);
+      expect(data.notice).toContain('dataset viewer read commit');
+      if (config_offset === 3) {
+        expect(data.dataset_structure?.configurations).toEqual([]);
+        expect(data.notice).toContain('config_offset to 0');
+        expect(data.notice).toContain('evaluation_offset to 0');
+      }
+    }
+    expect(hub.requests()).toHaveLength(4);
+  });
+
+  it('keeps the failure of each requested read when both offsets are nonzero', async () => {
+    hub.answer(PATH, json(OPEN));
+    hub.answer(`${PATH}/leaderboard`, json({}));
+    hub.answer(SIZE, json({}));
+    const { data } = await read({
+      ...ASKED,
+      evaluation_results: true,
+      config_offset: 3,
+      evaluation_offset: 4,
+    });
+    expect(data.notice).toContain(FAILED);
+    expect(data.notice).toContain('leaderboard could not be read');
+    expect(data).not.toHaveProperty('truncated');
+    expect(data).not.toHaveProperty('leaderboard');
+    expect(data).not.toHaveProperty('dataset_structure');
+  });
+
+  it('keeps a genuine empty source distinct from an exhausted page', async () => {
+    hub.answer(PATH, json(OPEN));
+    hub.answer(`${PATH}/leaderboard`, json([]));
+    hub.answer(SIZE, json(sizeOf({})));
+    const { data } = await read({
+      ...ASKED,
+      evaluation_results: true,
+      config_offset: 3,
+      evaluation_offset: 4,
+    });
+    expect(data.notice).toContain('lists no configurations');
+    expect(data.notice).toContain('not tagged benchmark:official');
+    expect(data).not.toHaveProperty('truncated');
+    expect(data.notice).not.toContain(OVERLAP);
+  });
+
+  it.each(['failed', 'pending'] as const)('continues through the last %s name', async (kind) => {
+    hub.answer(PATH, json(OPEN));
+    hub.answer(SIZE, json(sizeOf({ c: 1 }, { [kind]: ['a', 'b', 'd', 'e', 'f'] })));
+    for (const [offset, names, next] of [
+      [0, ['a', 'b'], 2],
+      [2, ['d', 'e'], 4],
+      [4, ['f'], undefined],
+      [5, [], undefined],
+      [12, [], undefined],
+    ] as const) {
+      const { data, text } = await read({ ...ASKED, config_offset: offset, config_limit: 2 });
+      expect(data.dataset_structure).toMatchObject({ offset, [kind]: names, total_count: 1 });
+      expect(data.dataset_structure?.configurations).toHaveLength(offset === 0 ? 1 : 0);
+      expect(data.dataset_structure?.next_offset).toBe(next);
+      expect(data.truncated).toBe(next ? true : undefined);
+      expect(text).toContain('**Rows:** 1');
+      expect(data.notice).not.toContain(OVERLAP);
+      if (next) expect(data.notice).toContain(`config_offset to ${next}`);
+      if (offset >= 5) expect(data.notice).toContain('config_offset to 0');
+    }
+    expect(hub.requests()).toHaveLength(2);
+  });
+
   const names = (kind: string, count: number) =>
     Array.from({ length: count }, (_, index) => `${kind}${index}`);
   const big = sizeOf(Object.fromEntries(names('c', 1_320).map((name) => [name, 1])), {
@@ -289,7 +413,7 @@ describe('config_limit', () => {
         ),
       ).toEqual([shown, failed, pending]);
       expect(data.truncated).toBe(true);
-      expect(data.notice).toContain(`${leftOut} are left out; set config_limit to 1320 for all.`);
+      expect(data.notice).toContain(`${leftOut} remain. Set config_offset to ${shown}`);
     },
   );
 
@@ -429,7 +553,7 @@ describe('config', () => {
       if (configs) hub.answer(SIZE, json(sizeOf(configs)));
       const { data } = await read({ ...DATASET, ...inputs, config: 'COLA' });
       expect(data).not.toHaveProperty('config_details');
-      expect(data.notice).toBe(`${nothing('COLA')} ${hint}`);
+      expect(data.notice).toBe(`${configs ? `${OVERLAP} ` : ''}${nothing('COLA')} ${hint}`);
     },
   );
 
@@ -560,7 +684,7 @@ describe('when the viewer has no answer', () => {
     const { data } = await read({ ...ASKED, config: 'cola' });
     expect(data.dataset_structure?.total_count).toBe(3);
     expect(data.notice).toBe(
-      `The dataset viewer gave no columns of configuration \`cola\`: ${FAILED}`,
+      `${OVERLAP} The dataset viewer gave no columns of configuration \`cola\`: ${FAILED}`,
     );
   });
 
@@ -644,6 +768,8 @@ describe('what sends nothing to the viewer', () => {
 
   it.each([
     [{ ...DATASET, config_limit: 0 }, 'config_limit'],
+    [{ ...DATASET, config_offset: -1 }, 'config_offset'],
+    [{ ...DATASET, config_offset: 0.5 }, 'config_offset'],
     [{ ...DATASET, dataset_structure: 'yes' }, 'dataset_structure'],
     [{ ...DATASET, config: 'x'.repeat(201) }, 'config'],
   ])('arguments outside the schema: %j', async (args, field) => {

@@ -10,7 +10,7 @@ import { isGated } from '@/services/huggingface-hub/normalize.js';
 import type { RepoRecord, RepoRef } from '@/services/huggingface-hub/types.js';
 import { joinNotices } from './notices.js';
 import { LATE_READ_BUDGET_MS, readOptional } from './optional-read.js';
-import { type Fields, fieldLine, link } from './render.js';
+import { code, type Fields, fieldLine, link } from './render.js';
 
 /** The tag of the datasets that have a leaderboard. */
 const BENCHMARK_TAG = 'benchmark:official';
@@ -31,11 +31,20 @@ const claimOutput = {
   source_url: z.string().optional().describe('Address of that source.'),
 } satisfies Record<string, z.ZodType>;
 
+const pageOutput = {
+  offset: z.number().describe('Requested zero-based position in the results.'),
+  next_offset: z
+    .number()
+    .optional()
+    .describe('Pass as evaluation_offset for the next page, when present.'),
+};
+
 /** Output fields of both reads. Each is present only when it was asked for and could be read. */
 export const evaluationOutput = {
   evaluation_results: z
     .object({
       total_count: z.number().describe('All results of the model that have a score.'),
+      ...pageOutput,
       results: z
         .array(
           z
@@ -46,6 +55,12 @@ export const evaluationOutput = {
               task: z
                 .string()
                 .describe('Task of the benchmark. Pass it as leaderboard_task with that dataset.'),
+              benchmark_revision: z
+                .string()
+                .optional()
+                .describe(
+                  "The submitter's dataset revision for this score. Where accessible, pass it as revision with benchmark as the dataset repo_id to hfhub_read_card, hfhub_list_files or hfhub_read_file for eval.yaml.",
+                ),
               date: z.string().optional().describe('Date of the result (ISO 8601).'),
               ...claimOutput,
             })
@@ -64,6 +79,7 @@ export const evaluationOutput = {
         .optional()
         .describe('The leaderboard_task given. Absent when the Hub chose, since it names none.'),
       total_count: z.number().describe('All results on this leaderboard.'),
+      ...pageOutput,
       lower_is_better: z
         .boolean()
         .optional()
@@ -94,6 +110,7 @@ type EvaluationFields = z.infer<z.ZodObject<typeof evaluationOutput>>;
 /** The inputs of hfhub_get_repo that ask for scores. */
 interface EvaluationInput {
   evaluation_limit: number;
+  evaluation_offset: number;
   evaluation_results: boolean;
   leaderboard_task?: string | undefined;
 }
@@ -101,36 +118,48 @@ interface EvaluationInput {
 /** What the scores add to a result. */
 interface Evaluation {
   fields?: EvaluationFields;
-  /** Whether evaluation_limit left scores out. */
-  isCut?: boolean;
   notice?: string | undefined;
 }
 
 const RETRY = 'Call hfhub_get_repo again to retry.';
 
-/** The first `limit` items, and a notice for what a reader of them has to know. */
-function firstOf<Item>(items: readonly Item[], limit: number) {
-  const isCut = items.length > limit;
+/** Page the scores after unreadable files have been excluded and ranks established. */
+function scorePage<Item>(
+  items: readonly Item[],
+  { evaluation_limit, evaluation_offset: offset }: EvaluationInput,
+) {
+  const end = offset + evaluation_limit;
+  const page = {
+    total_count: items.length,
+    offset,
+    ...(end < items.length && { next_offset: end }),
+  };
   const notice = joinNotices(
-    isCut &&
-      `${items.length - limit} of ${items.length} results are left out; set evaluation_limit to ${items.length} for all.`,
-    items.length > 0 &&
+    end < items.length &&
+      `${items.length - end} of ${items.length} results remain. Set evaluation_offset to ${end} for the next page.`,
+    offset > 0 &&
+      offset >= items.length &&
+      `evaluation_offset ${offset} is outside the ${items.length} results. Set evaluation_offset to 0 to start again.`,
+    offset < items.length &&
       'Scores are claims that anyone can submit by pull request: before relying on one, check verified, pull_request, notes, and its source.',
   );
-  return { isCut, notice, shown: items.slice(0, limit) };
+  return { page, notice, shown: items.slice(offset, end) };
 }
 
-async function readModelResults(limit: number, id: string, ctx: Context): Promise<Evaluation> {
+async function readModelResults(
+  input: EvaluationInput,
+  id: string,
+  ctx: Context,
+): Promise<Evaluation> {
   const evaluation = await readOptional(
     () => getHubService().getModelEvaluation(id, ctx),
     ctx.signal,
   );
   if (!evaluation) return { notice: `The evaluation results could not be read. ${RETRY}` };
   const { results, unreadableFiles } = evaluation;
-  const { isCut, notice, shown } = firstOf(results, limit);
+  const { page, notice, shown } = scorePage(results, input);
   return {
-    isCut,
-    fields: { evaluation_results: { total_count: results.length, results: shown } },
+    fields: { evaluation_results: { ...page, results: shown } },
     notice: joinNotices(
       notice,
       unreadableFiles > 0 &&
@@ -154,13 +183,14 @@ function emptyLeaderboardNotice({ gated, tags }: RepoRecord, task: string | unde
 }
 
 async function readLeaderboard(
-  { evaluation_limit: limit, leaderboard_task: task }: EvaluationInput,
+  input: EvaluationInput,
   id: string,
   record: Promise<RepoRecord>,
   ctx: Context,
 ): Promise<Evaluation> {
   // Only an ID with a namespace leads to a leaderboard, so a former one without waits for the ID the record gives.
   const isLate = !id.includes('/');
+  const task = input.leaderboard_task;
   const current = isLate ? (await record).repo_id : id;
   const leaderboard = await readOptional(
     (signal) => getHubService().getLeaderboard(current, task, { ...ctx, signal }),
@@ -169,18 +199,17 @@ async function readLeaderboard(
   );
   if (!leaderboard) return { notice: `The leaderboard could not be read. ${RETRY}` };
   const { lowerIsBetter, rows } = leaderboard;
-  const { isCut, notice, shown } = firstOf(rows, limit);
+  const { page, notice, shown } = scorePage(rows, input);
   return {
-    isCut,
     fields: {
       leaderboard: {
         ...(task !== undefined && { task }),
-        total_count: rows.length,
+        ...page,
         ...(lowerIsBetter !== undefined && { lower_is_better: lowerIsBetter }),
         rows: shown,
       },
     },
-    notice: rows.length > 0 ? notice : emptyLeaderboardNotice(await record, task),
+    notice: joinNotices(notice, rows.length === 0 && emptyLeaderboardNotice(await record, task)),
   };
 }
 
@@ -195,7 +224,7 @@ export async function readEvaluation(
   record: Promise<RepoRecord>,
   ctx: Context,
 ): Promise<Evaluation> {
-  const { evaluation_limit: limit, evaluation_results: isAsked, leaderboard_task: task } = input;
+  const { evaluation_results: isAsked, leaderboard_task: task } = input;
   if (type === 'dataset') {
     return isAsked || task !== undefined ? await readLeaderboard(input, id, record, ctx) : {};
   }
@@ -209,7 +238,7 @@ export async function readEvaluation(
       ),
     };
   }
-  const results = isAsked ? await readModelResults(limit, id, ctx) : {};
+  const results = isAsked ? await readModelResults(input, id, ctx) : {};
   return { ...results, notice: joinNotices(results.notice, taskIgnored) };
 }
 
@@ -223,15 +252,18 @@ const claimFields = (claim: z.infer<z.ZodObject<typeof claimOutput>>): Fields =>
 
 /** The lines of a model's results. */
 export const evaluationResultLines = ({
+  offset,
+  next_offset,
   results,
   total_count,
 }: NonNullable<EvaluationFields['evaluation_results']>): string[] => [
-  fieldLine({ Results: total_count }),
+  fieldLine({ Results: total_count, Offset: offset, 'Next offset': next_offset }),
   ...results.map(
     (result) =>
       `- ${fieldLine({
         Benchmark: result.benchmark,
         Task: result.task,
+        'Benchmark revision': code(result.benchmark_revision),
         Score: result.value,
         Date: result.date,
         ...claimFields(result),
@@ -241,12 +273,20 @@ export const evaluationResultLines = ({
 
 /** The lines of a leaderboard. */
 export const leaderboardLines = ({
+  offset,
+  next_offset,
   lower_is_better,
   rows,
   task,
   total_count,
 }: NonNullable<EvaluationFields['leaderboard']>): string[] => [
-  fieldLine({ Task: task, Results: total_count, 'Lower is better': lower_is_better }),
+  fieldLine({
+    Task: task,
+    Results: total_count,
+    'Lower is better': lower_is_better,
+    Offset: offset,
+    'Next offset': next_offset,
+  }),
   ...rows.map(
     (row) =>
       `- ${fieldLine({

@@ -228,6 +228,8 @@ export interface RepoRecord extends RepoAddress, LinkLimits {
   /** Copies of a Space set to run at once, or `auto` where no number is fixed. */
   replicas_requested?: number | 'auto';
   repo_type: RepoType;
+  /** Revision reported by the Space runtime, even when stopped. */
+  runtime_commit?: string;
   runtime_stage?: string;
   safetensors_bytes?: number;
   sdk?: string;

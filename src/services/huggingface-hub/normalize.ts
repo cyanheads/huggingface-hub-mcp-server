@@ -386,6 +386,7 @@ export function toSpaceRecord(space: HubSpaceRecord, source: RecordSource): Repo
     ...fields,
     sdk_version: cardText(card, 'sdk_version'),
     app_file: cardText(card, 'app_file'),
+    runtime_commit: space.runtime?.sha,
     hardware: space.runtime?.hardware?.requested,
     // The Hub gives a static Space a replica count and, now and then, a sleep time, though nothing of it runs.
     ...(space.sdk !== 'static' && {
