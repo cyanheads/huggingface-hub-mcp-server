@@ -1,6 +1,6 @@
 # huggingface-hub-mcp-server - Directory Structure
 
-Generated on: 2026-12-25 04:16:01
+Generated on: 2026-12-28 13:29:07
 
 ```text
 huggingface-hub-mcp-server/
@@ -132,7 +132,6 @@ huggingface-hub-mcp-server/
 │   ├── lint-mcp.ts
 │   ├── lint-packaging.ts
 │   ├── list-skills.ts
-│   ├── prune-musl-packages.ts
 │   ├── release-github.ts
 │   └── tree.ts
 ├── skills/
