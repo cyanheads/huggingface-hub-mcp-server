@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.1.4](changelog/0.1.x/0.1.4.md) — 2026-12-28
+
+Page through scores and dataset configurations, and inspect the revisions reported by Space runtimes and benchmark submitters.
+
 ## [0.1.3](changelog/0.1.x/0.1.3.md) — 2026-12-24
 
 Read a dataset's configurations, splits, columns, and row counts, see what a Space costs to run, and get shorter results where a repository lists hundreds of languages or models
