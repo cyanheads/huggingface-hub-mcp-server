@@ -16,6 +16,7 @@ import { code, fieldLine, joinBlocks, joinLines, nextPageLine, repoFields } from
 import {
   cursorInput,
   filterByWords,
+  hasNameFragment,
   nameContainsInput,
   nextCursorOutput,
   repoIdInput,
@@ -34,7 +35,7 @@ export const listRefs = tool(TOOL, {
     repo_type: repoTypeInput,
     repo_id: repoIdInput,
     name_contains: nameContainsInput.describe(
-      'Words to find in a branch or tag name. Every word must appear; case, accents, and the style of dashes and quotes are ignored. Omit for all of them.',
+      'Words to find in a branch or tag name. Every word must appear. Matching ignores case, accents, and the style of dashes and quotes. Include a fragment that remains after removing accents, or omit for all refs.',
     ),
     limit: countLimit(undefined, 25).describe('Refs to return per page.'),
     cursor: cursorInput,
@@ -96,6 +97,12 @@ export const listRefs = tool(TOOL, {
         'This server cannot read the branches and tags of a gated repository. Call hfhub_get_repo for the current commit, or pass a revision you already know to hfhub_list_files.',
     },
     {
+      reason: 'invalid_name_filter',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'Nothing remains in name_contains after removing accents and spaces',
+      recovery: 'Pass a visible name fragment in name_contains, or omit it to list all entries.',
+    },
+    {
       reason: 'invalid_cursor',
       code: JsonRpcErrorCode.ValidationError,
       when: 'The cursor is malformed or came from another call',
@@ -118,6 +125,12 @@ export const listRefs = tool(TOOL, {
     const { name_contains, repo_type: type } = input;
     const id = parseRepoId(type, input.repo_id);
     if (!id.ok) throw ctx.fail('invalid_repo_id', id.message);
+    if (name_contains !== undefined && !hasNameFragment(name_contains)) {
+      throw ctx.fail(
+        'invalid_name_filter',
+        'Removing accents leaves no text to match in name_contains.',
+      );
+    }
     const repo: RepoRef = { type, id: id.value };
     const cursors = offsetCursor(TOOL, { ...repo, name_contains });
     const start = cursors.read(input.cursor);

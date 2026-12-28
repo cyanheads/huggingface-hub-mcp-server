@@ -253,6 +253,12 @@ describe('answers', () => {
 describe('redirects', () => {
   const addressOf: AnswerReader<string> = { read: ({ url }) => url.href };
 
+  it('follows a same-site redirect that carries Retry-After', async () => {
+    hub.on(RECORD_PATH, respond(307, { location: '/api/models/moved', 'retry-after': '60' }));
+    hub.on('/api/models/moved', ok);
+    expect(await send(client(), RECORD, addressOf)).toBe('https://huggingface.co/api/models/moved');
+  });
+
   it('follows a renamed repository to its current address, query kept', async () => {
     hub.on('/api/models/gpt2', recorded('renamedRepo'));
     hub.on('/api/models/openai-community/gpt2', ok);
@@ -730,6 +736,22 @@ describe('status classification', () => {
     expect(hub.requests).toHaveLength(2);
   });
 
+  it.each([undefined, '60', 'Tue, 22 Dec 2026 12:01:00 GMT', 'invalid'])(
+    'classifies a 503 without forwarding upstream fields for Retry-After %s',
+    async (wait) => {
+      const headers = {
+        'x-error-message': 'internal detail',
+        ...(wait && { 'retry-after': wait }),
+      };
+      hub.on(RECORD_PATH, ...times(2, respond(503, headers)));
+      const error = await failureOf(send(client(), RECORD, asText));
+      expect(error.message).toContain(
+        'Hugging Face failed to answer the model record request (HTTP 503).',
+      );
+      expect(error.data).toEqual({ retryAttempts: 2, operation: 'model record' });
+    },
+  );
+
   it('a 501 is a ServiceUnavailable that is not tried again', async () => {
     hub.on(RECORD_PATH, respond(501));
     const error = await failureOf(send(client(), RECORD, asText));
@@ -781,6 +803,8 @@ describe('429 and retryAfter', () => {
     ['the RateLimit header before Retry-After', { ...RESETS_IN_118, 'retry-after': '40' }, 118],
     ['Retry-After in seconds', { 'retry-after': '40' }, 40],
     ['Retry-After as a date', { 'retry-after': 'Tue, 22 Dec 2026 12:01:30 GMT' }, 90],
+    ['an RFC 850 date', { 'retry-after': 'Tuesday, 22-Dec-26 12:01:30 GMT' }, 90],
+    ['an asctime date', { 'retry-after': 'Tue Dec 22 12:01:30 2026' }, 90],
     ['Retry-After when RateLimit has no t', { ratelimit: '"api";r=0', 'retry-after': '40' }, 40],
   ])('takes retryAfter from %s', async (_case, headers, retryAfter) => {
     hub.on(RECORD_PATH, respond(429, headers));
@@ -790,6 +814,15 @@ describe('429 and retryAfter', () => {
     expect(error.message).not.toContain('the Hub says no');
     expect(hub.requests).toHaveLength(1);
   });
+
+  it.each(['0', 'Tue, 22 Dec 2026 11:59:00 GMT'])(
+    'keeps the one-second minimum for %s',
+    async (wait) => {
+      hub.on(RECORD_PATH, ...times(2, respond(429, { 'retry-after': wait })));
+      const error = await failureOf(send(client(), RECORD, asText));
+      expect(error.data).toEqual({ reason: 'rate_limited', retryAfter: 1 });
+    },
+  );
 
   it('takes retryAfter from its own cooldown when the Hub names no wait', async () => {
     hub.on(RECORD_PATH, ...times(2, respond(429)));
@@ -899,7 +932,7 @@ describe('429 and retryAfter', () => {
 
   it('waits out a short reset of another quota alone, while other requests go through', async () => {
     const http = client();
-    hub.on(RECORD_PATH, respond(429, { ratelimit: '"search";r=0;t=5' }), ok);
+    hub.on(RECORD_PATH, respond(429, { ratelimit: '"search";r=0;t=5', 'retry-after': '60' }), ok);
     hub.on(TREE_PATH, ok);
     const waiting = send(http, RECORD, asText);
     await settle();

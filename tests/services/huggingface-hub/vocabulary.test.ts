@@ -383,6 +383,33 @@ describe('matching a filter value', () => {
   });
 
   describe('step 6: all of these again, with plain dashes and without quotes around the value', () => {
+    it.each([200, 404])(
+      'rejects a prefix without a value when the list answers %i',
+      async (status) => {
+        const reply = status === 200 ? list('library') : new Response('', { status });
+        await expect(resolve('model', 'library', '“library:”', reply)).rejects.toMatchObject({
+          data: { reason: 'invalid_filter' },
+        });
+      },
+    );
+
+    it('takes a published match before the empty plain fallback', async () => {
+      const reply = list('library', ['a', '“library:”']);
+      expect(await resolve('model', 'library', '“library:”', reply)).toMatchObject({
+        value: 'a',
+        status: 'listed',
+      });
+    });
+
+    it('keeps a punctuation tag even when the list cannot be read', async () => {
+      expect(
+        await resolve('model', 'library', 'library:-', new Response('', { status: 404 })),
+      ).toMatchObject({
+        status: 'unchecked',
+        value: '-',
+      });
+    });
+
     it.each<[VocabularyRepoType, VocabularyKind, string, string]>([
       ['model', 'license', 'apache\u20112.0', 'apache-2.0'],
       ['model', 'license', 'Apache\u20132.0', 'apache-2.0'],

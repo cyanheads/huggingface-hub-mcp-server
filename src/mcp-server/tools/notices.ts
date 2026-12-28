@@ -10,6 +10,8 @@ import {
   type NameCheck,
   type ResolvedFilter,
   type SearchPage,
+  type SpaceRow,
+  type SpaceSdk,
 } from '@/services/huggingface-hub/types.js';
 import { codeSpan } from './render.js';
 
@@ -60,6 +62,17 @@ export const listFilters = (filters: Readonly<Record<string, FilterValue>>): str
 /** The lookup call that lists a filter's values. */
 const lookupOf = ({ kind, repoType }: ResolvedFilter): string =>
   `hfhub_lookup_vocabulary (repo_type: ${repoType}, kind: ${kind})`;
+
+/** The Hub matches the SDK tag even when a Space is configured for another SDK. */
+export function sdkNotice(
+  tag: SpaceSdk | undefined,
+  rows: readonly Pick<SpaceRow, 'sdk'>[],
+): string | undefined {
+  if (!tag) return;
+  const count = rows.filter(({ sdk }) => sdk !== undefined && sdk !== tag).length;
+  if (!count) return;
+  return `${count} of ${rows.length} ${rows.length === 1 ? 'Space' : 'Spaces'} here ${count === 1 ? 'carries' : 'carry'} the ${tag} tag but ${count === 1 ? 'is' : 'are'} built with another SDK. Check sdk on each row.`;
+}
 
 /** Says how a language name was read when several codes carry it. */
 function languageFragment({

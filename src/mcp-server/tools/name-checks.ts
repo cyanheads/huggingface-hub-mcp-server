@@ -5,7 +5,6 @@
 
 import type { Context } from '@cyanheads/mcp-ts-core';
 import { getHubService, hasReason } from '@/services/huggingface-hub/hub-service.js';
-import { isNamespace } from '@/services/huggingface-hub/identifiers.js';
 import type { NameCheck, RepoType, SearchPage } from '@/services/huggingface-hub/types.js';
 import { isLastAndEmpty, type NameChecks } from './notices.js';
 import { LATE_READ_BUDGET_MS, readOptional } from './optional-read.js';
@@ -40,7 +39,7 @@ export const resolveBaseModel = (id: string, ctx: Context): Promise<NameCheck> =
 /**
  * Checks the names of a search that matched nothing, all at once. Any other page needs no explanation, and then nothing is asked.
  *
- * @param names - The values as they were sent. An author that cannot name an account is left out of the result.
+ * @param names - The validated values sent by the search handler.
  */
 export async function checkNames(
   names: Readonly<Partial<Record<Exclude<keyof NameChecks, 'base_model'>, string | undefined>>>,
@@ -55,9 +54,9 @@ export async function checkNames(
       : check(id, (scope) => service.checkRepoId({ type, id }, scope), ctx);
   const { author } = names;
   const [account, trainedOn, usesDataset, usesModel] = await Promise.all([
-    author !== undefined && isNamespace(author)
-      ? check(author, (scope) => service.checkAccount(author, scope), ctx)
-      : undefined,
+    author === undefined
+      ? undefined
+      : check(author, (scope) => service.checkAccount(author, scope), ctx),
     checkRepo('dataset', names.trained_on_dataset),
     checkRepo('dataset', names.uses_dataset),
     checkRepo('model', names.uses_model),

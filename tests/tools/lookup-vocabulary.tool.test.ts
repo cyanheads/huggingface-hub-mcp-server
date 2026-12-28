@@ -32,6 +32,8 @@ const strict = await hub.load(importTool, { clampLimits: false });
 
 /** Recovery texts, word for word from docs/design.md. */
 const RECOVERY = {
+  invalid_name_filter:
+    'Pass a visible name fragment in name_contains, or omit it to list all entries.',
   unsupported_kind:
     'Call hfhub_lookup_vocabulary with repo_type dataset, or choose task, library, license, language, or other for models.',
   vocabulary_unavailable:
@@ -286,8 +288,23 @@ describe('inputs', () => {
 });
 
 describe('name_contains', () => {
+  it('refuses an empty folded filter before fetching the vocabulary', async () => {
+    const failure = await failTool(lookupVocabulary, {
+      repo_type: 'model',
+      kind: 'language',
+      name_contains: '\u0301',
+    });
+    expectFailure(failure, {
+      code: JsonRpcErrorCode.ValidationError,
+      reason: 'invalid_name_filter',
+      recovery: RECOVERY.invalid_name_filter,
+    });
+    expect(hub.tagListRequests()).toEqual([]);
+  });
+
   it.each([
     ['a label', 'Japanese', ['ja', 'jpn']],
+    ['a name and a standalone combining mark', 'Japanese \u0301', ['ja', 'jpn']],
     ['a value', 'jpn', ['jpn']],
     ['any case', 'JAPANESE', ['ja', 'jpn']],
     ['every word', 'norwegian bokm', ['nb']],

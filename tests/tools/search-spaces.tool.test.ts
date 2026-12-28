@@ -34,6 +34,8 @@ const strict = await hub.load(importTool, { clampLimits: false });
 
 /** Recovery texts, word for word from docs/design.md. */
 const RECOVERY = {
+  invalid_author:
+    'Pass the namespace before the slash as author, or the whole repository ID as query.',
   invalid_query:
     'Pass a word from the repository ID as query, or omit query to search with the other filters alone, then call hfhub_search_spaces again.',
   invalid_repo_id:
@@ -54,7 +56,7 @@ const refused = (reason: keyof typeof RECOVERY) => ({
 const LABELS = {
   title: 'Title',
   short_description: 'Description',
-  sdk: 'SDK',
+  sdk: 'Configured SDK',
   runtime_stage: 'State',
   licenses: 'License',
   models: 'Models',
@@ -105,7 +107,7 @@ describe('definition', () => {
       name: 'hfhub_search_spaces',
       title: 'Search Hub Spaces',
       description:
-        'Search public Spaces, the demo apps hosted on the Hugging Face Hub, by SDK, author, tag, or the model or dataset they use. Filters combine with AND. The query matches words in repository IDs, not titles or descriptions. Each row gives the title, short description, SDK, running state, declared license, linked models and datasets, and likes. A row shows the first 10 linked models and the first 10 linked datasets; for the rest, call hfhub_get_repo with full_lists. Spaces have no download counts, and the Hub cannot filter them by license. The Hub reports no match total; next_cursor means more follow. Open one Space with hfhub_get_repo.',
+        'Search public Spaces, the demo apps hosted on the Hugging Face Hub, by SDK tag, author, tag, or the model or dataset they use. Filters combine with AND. The query matches words in repository IDs, not titles or descriptions. Each row gives the title, short description, configured SDK, running state, declared license, linked models and datasets, and likes. A row shows the first 10 linked models and the first 10 linked datasets; for the rest, call hfhub_get_repo with full_lists. Spaces have no download counts, and the Hub cannot filter them by license. The Hub reports no match total; next_cursor can lead to an empty page. Open one Space with hfhub_get_repo.',
       annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     });
   });
@@ -328,7 +330,7 @@ describe('rows', () => {
         fields: {
           Title: 'Site Builder v4',
           Description: 'Generate any application by describing it',
-          SDK: 'docker',
+          'Configured SDK': 'docker',
           State: 'RUNNING',
           License: 'mit',
           Models: 'deepseek-ai/DeepSeek-V3.2, Qwen/Qwen3-Coder-30B-A3B-Instruct',
@@ -350,7 +352,7 @@ describe('rows', () => {
       '',
       '### example-lab/computer-agent',
       '**Title:** Computer Agent',
-      '**SDK:** gradio | **State:** PAUSED | **License:** not declared',
+      '**Configured SDK:** gradio | **State:** PAUSED | **License:** not declared',
       '**Models:** Qwen/Qwen2.5-VL-72B-Instruct | **Datasets:** example-user/screenshots, example-lab/computer-agent-logs',
     ]);
   });
@@ -646,6 +648,67 @@ describe('limit', () => {
 });
 
 describe('notice', () => {
+  it('counts SDK differences on each page alongside the other notices', async () => {
+    const different = { id: 'a/b', sdk: 'docker' };
+    hub.answer(
+      PATH,
+      json([different, { id: 'a/c', sdk: 'gradio' }, { id: 'a/d' }], { nextCursor: 'second' }),
+      json([different, { id: 'a/e', sdk: 'static' }], { nextCursor: 'last' }),
+      json([{ id: 'a/f', sdk: 'gradio' }], { nextCursor: 'end' }),
+      json([]),
+    );
+    const args = { sdk: 'GRADIO', uses_model: 'a/b' };
+    const first = await callList(searchSpaces, args);
+    expect(first.data.notice).toContain('Rows cover one spelling');
+    expect(first.data.notice).toContain(
+      '1 of 3 Spaces here carries the gradio tag but is built with another SDK. Check sdk on each row.',
+    );
+    const second = await callList(searchSpaces, { ...args, cursor: first.data.next_cursor });
+    expect(second.data.notice).toBe(
+      '2 of 2 Spaces here carry the gradio tag but are built with another SDK. Check sdk on each row.',
+    );
+    const last = await callList(searchSpaces, { ...args, cursor: second.data.next_cursor });
+    expect(last.data.notice).toBeUndefined();
+    const end = await callList(searchSpaces, { ...args, cursor: last.data.next_cursor });
+    expect(end.data.notice).toBe('This page is empty: the previous page was the last.');
+  });
+
+  it.each(['a b', 'hexgrad/Kokoro-TTS', 'a/b', 'two words', '..', '.', 'a--b', '@qwen', '%2e%2e'])(
+    'refuses malformed author %j before any request',
+    async (author) => {
+      expectFailure(
+        await failTool(searchSpaces, { author, uses_model: 'a/b' }),
+        refused('invalid_author'),
+      );
+      expect(hub.requests()).toEqual([]);
+      expect(hub.tagListRequests()).toEqual([]);
+    },
+  );
+
+  it('binds the cursor to the normalized profile and query', async () => {
+    hub.answer(PATH, json([{ id: 'a/b' }], { nextCursor: HUB_TOKEN }), json([]));
+    const first = await callList(searchSpaces, {
+      author: '“https://hf.co/A–b/?q=1#x”',
+      query: '“fíne–web”',
+    });
+    expect(first.data.appliedFilters).toEqual(['query=fine-web', 'author=A-b']);
+    expect(filtersOf(hub.requests()[0])).toEqual(['author=A-b', 'search=fine-web']);
+    const second = await callList(searchSpaces, {
+      author: 'A-b/',
+      query: 'fi\u0301ne-web',
+      cursor: first.data.next_cursor,
+    });
+    expect(second.data.notice).toBe('This page is empty: the previous page was the last.');
+  });
+
+  it('keeps the configured SDK without comment for a literal tag', async () => {
+    hub.answer(PATH, json([{ id: 'a/b', sdk: 'docker' }]));
+    const { data, content } = await callList(searchSpaces, { tags: ['gradio'] });
+    expect(data.notice).toBeUndefined();
+    expect(data.spaces[0]?.sdk).toBe('docker');
+    expect(content.rows[0]?.fields['Configured SDK']).toBe('docker');
+  });
+
   it.each([
     [
       { query: 'a chat demo' },
@@ -656,12 +719,20 @@ describe('notice', () => {
       'No Spaces matched. tags must match exactly, including case. Filters combine with AND; drop one and search again.',
     ],
     [{ sdk: 'static' }, 'No Spaces matched.'],
-    [
-      { query: 'q', author: 'a b', limit: 3_000 },
-      'limit 3000 is above the 1000-row maximum, so 1000 was applied. No Spaces matched. author must match the namespace exactly, including case. query matches words in repository IDs, not card text; try fewer words. Filters combine with AND; drop one and search again.',
-    ],
   ])('explains why %j matched nothing', async (args, notice) => {
     expect((await matchNothing(args)).notice).toBe(notice);
+  });
+
+  it('keeps the limit and query hints when an account could not be checked', async () => {
+    const data = await matchNothing(
+      { query: 'q', author: 'a', limit: 3_000 },
+      {
+        '/api/organizations/a/overview': new Response('', { status: 403 }),
+      },
+    );
+    expect(data.notice).toBe(
+      'limit 3000 is above the 1000-row maximum, so 1000 was applied. No Spaces matched. author must match the namespace exactly, including case. query matches words in repository IDs, not card text; try fewer words. Filters combine with AND; drop one and search again.',
+    );
   });
 
   it('names the current ID of the model it was asked for, and keeps the filter as it was sent', async () => {
@@ -680,7 +751,7 @@ describe('notice', () => {
 
   it('says what the Hub has for each name when several are given', async () => {
     const data = await matchNothing(
-      { author: 'qwen', uses_model: 'a/b', uses_dataset: 'datasets/example-org/data' },
+      { author: 'qwen/', uses_model: 'a/b', uses_dataset: 'datasets/example-org/data' },
       {
         '/api/organizations/qwen/overview': json({ name: 'Qwen' }),
         '/api/models/a/b': json({ id: 'a/b' }),
@@ -730,6 +801,7 @@ describe('failures', () => {
     { query: '---' },
     { query: '\u2013' },
     { query: '/', author: 'openai', sdk: 'gradio' },
+    { query: '\u0301', sdk: 'docker' },
     { query: '\ud83e\udd17', cursor: 'garbage', uses_model: 'not a repo' },
   ])('gives invalid_query for %j, without a request', async (args) => {
     expectFailure(await failTool(searchSpaces, args), refused('invalid_query'));

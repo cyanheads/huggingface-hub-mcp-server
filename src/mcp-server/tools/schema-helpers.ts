@@ -4,8 +4,10 @@
  */
 
 import { z } from '@cyanheads/mcp-ts-core';
+import { profileName } from '@/services/huggingface-hub/identifiers.js';
 import {
   plainDashes,
+  plainLatinWords,
   plainQuotes,
   plainValue,
   plainWords,
@@ -147,9 +149,9 @@ export const sectionsInput = z
     return Array.isArray(list)
       ? list.map((item) => (typeof item === 'string' && /^\d+$/.test(item) ? Number(item) : item))
       : list;
-  }, z.array(wholeNumber(0)).max(100).optional())
+  }, z.array(wholeNumber(0)).optional())
   .describe(
-    'Section numbers from the outline, up to 100. Section 0 is the metadata block. Omit for the whole card, or for its outline when the card is long.',
+    'Section numbers from the outline. Each selected section comes back once, in document order. Section 0 is the metadata block. Omit for the whole card, or for its outline when the card is long.',
   );
 
 /** `cursor` of any list. */
@@ -167,6 +169,9 @@ export const nameContainsInput = optionalText(MAX_CHARS.words, (text) =>
 /** `text` as {@link filterByWords} compares it. */
 const foldText = (text: string): string =>
   plainQuotes(plainDashes(withoutAccents(text))).toLowerCase();
+
+/** Test before reading a list. Punctuation, including a quote, can itself match a name. */
+export const hasNameFragment = (text: string): boolean => foldText(text).trim().length > 0;
 
 const withoutQuotes = (text: string): string => text.replaceAll("'", '');
 
@@ -194,8 +199,12 @@ export function filterByWords<Row>(
 export const queryInput = optionalText(MAX_CHARS.words, plainWords).describe(
   'Words to match in repository IDs; an ID must hold all of them. A whole ID works too. Quotes are ignored.',
 );
-export const authorInput = optionalText(MAX_CHARS.namespace, plainValue).describe(
-  'One user or organization: the namespace before the slash in an ID. Case must match.',
+/** Dataset and Space queries. The model endpoint already matches accented queries. */
+export const latinQueryInput = optionalText(MAX_CHARS.words, plainLatinWords).describe(
+  'Words to match in repository IDs. An ID must hold all of them. A whole ID works too. Quotes and Latin accents are ignored.',
+);
+export const authorInput = optionalText(MAX_CHARS.namespace, profileName).describe(
+  'One user or organization. Pass the namespace before the slash in an ID or its huggingface.co or hf.co profile address. Case must match.',
 );
 export const arxivIdInput = optionalText(MAX_CHARS.id).describe(
   'arXiv ID of a paper the repository is tagged with, such as 2401.12345. An arXiv: prefix, an arxiv.org or huggingface.co/papers address, and a version suffix are accepted.',
@@ -204,10 +213,10 @@ export const gatedInput = optionalFlag(z.boolean().optional()).describe(
   'true for repositories whose files need approval, granted automatically or by the authors; false for open ones. Omit for both.',
 );
 export const licenseInput = optionalText(MAX_CHARS.filterValue).describe(
-  'One declared license, such as apache-2.0. Filters combine with AND, so compare licenses with one search each.',
+  'One declared license, such as apache-2.0 or license:apache-2.0. Filters combine with AND, so compare licenses with one search each.',
 );
 export const languageInput = optionalText(MAX_CHARS.filterValue).describe(
-  'One language, as a code or an English name: ja or Japanese.',
+  'One language code or English name, such as ja, language:ja or Japanese.',
 );
 /** Extra tags. Each search describes it with its own examples. */
 export const tagsInput = z.preprocess(
@@ -251,10 +260,15 @@ export const downloadOutput = {
   downloads_all_time: z.number().optional().describe('All-time downloads.'),
 } satisfies Record<string, z.ZodType>;
 
-/** `next_cursor` of any list. */
+/** `next_cursor` on lists of files, refs and vocabulary entries. */
 export const nextCursorOutput = z
   .string()
   .optional()
   .describe(
     'Present only while more rows remain. For the next page, call again with the same arguments and this value as cursor.',
   );
+
+/** The Hub can supply a continuation at an exact page boundary. */
+export const searchCursorOutput = nextCursorOutput.describe(
+  'For the next page, call again with the same arguments and this value as cursor. A full search page can have a cursor even when the next page is empty.',
+);

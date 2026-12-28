@@ -17,7 +17,7 @@ const MAX_QUOTED_CHARS = 120;
 
 const REPO_ID_PART = /^\w(?:[\w.-]{0,94}\w)?$/;
 /** The scheme may be missing, as in an address copied from a browser: no host here is a namespace on the Hub. */
-const HUB_URL = /^(?:https?:\/\/)?(?:(?:www\.)?huggingface\.co|hf\.co)(?:\/|$)/i;
+const HUB_URL = /^(?:https?:\/\/)?(?:www\.)?(?:huggingface|hf)\.co(?:\/|$)/i;
 const HF_URI = /^hf:\/\//i;
 const ANY_SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i;
 /** Where a paper has a page: arxiv.org, and the Hub under the same ID. The scheme may be missing here too. */
@@ -55,17 +55,22 @@ const quote = (text: string): string =>
 /** Whether `id` is `name` or `namespace/name` under the rules the Hub's own Python client enforces. */
 function isRepoId(id: string): boolean {
   const parts = id.split('/');
-  return (
-    parts.length <= 2 &&
-    parts.every((part) => REPO_ID_PART.test(part)) &&
-    !id.includes('--') &&
-    !id.includes('..') &&
-    !id.endsWith('.git')
-  );
+  return parts.length <= 2 && parts.every(isNamespace) && !id.endsWith('.git');
 }
 
 /** Whether `text` can name a user or an organization: it has the form of an ID's first part. */
-export const isNamespace = (text: string): boolean => !text.includes('/') && isRepoId(text);
+export const isNamespace = (text: string): boolean =>
+  REPO_ID_PART.test(text) && !text.includes('--') && !text.includes('..');
+
+/** Extracts a namespace before its length check. An empty address stays invalid, distinct from an omitted author. */
+export function profileName(input: string): string {
+  // A trailing slash may sit outside the quotes. Move it inside so two slashes still fail.
+  const text = plainValue(input.replace(/(\p{Quotation_Mark})\/$/u, '/$1'));
+  const address = HUB_URL.exec(text);
+  const name = address ? text.slice(address[0].length).replace(/[?#].*$/s, '') : text;
+  const author = name.replace(/\/$/, '');
+  return address && HUB_ROUTES.has(author.toLowerCase()) ? '' : author;
+}
 
 /**
  * Reads a repository ID written as `name` (models and datasets only), `namespace/name`, either form under a `models/`, `datasets/`, or `spaces/` prefix, or a huggingface.co or hf.co address with or without `https://`, or an `hf://` one. Any of them can be in quotes and have typographic dashes, which no ID holds. A refusal repeats the input as it was written.

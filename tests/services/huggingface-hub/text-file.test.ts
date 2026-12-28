@@ -3,7 +3,7 @@
  * @module tests/services/huggingface-hub/text-file.test
  */
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { readContent, sliceText } from '@/services/huggingface-hub/text-file.js';
 import { readCard } from '../../fixtures/huggingface-hub/read-card.js';
@@ -91,8 +91,8 @@ describe('readContent', () => {
     });
   });
 
-  it('never leaves a carriage return, and loses no other character', () => {
-    fc.assert(
+  it('never leaves a carriage return, and loses no other character', async () => {
+    await fc.assert(
       fc.property(
         fc.array(
           fc.oneof(
@@ -210,8 +210,8 @@ describe('sliceText', () => {
 
   const text = fc.string({ unit: 'binary', maxLength: 60 });
 
-  it('joins the parts of any text back together, with no pair split', () => {
-    fc.assert(
+  it('joins the parts of any text back together, with no pair split', async () => {
+    await fc.assert(
       fc.property(text, fc.integer({ min: 1, max: 70 }), (file, maxChars) => {
         const parts = readAll(file, maxChars);
         expect(parts.join('')).toBe(file);
@@ -224,8 +224,8 @@ describe('sliceText', () => {
     );
   });
 
-  it('returns the character asked for, from any offset', () => {
-    fc.assert(
+  it('returns the character asked for, from any offset', async () => {
+    await fc.assert(
       fc.property(text, fc.nat({ max: 80 }), fc.integer({ min: 1, max: 70 }), (file, at, size) => {
         const part = sliceText(file, at, size);
         expect(part.text.isWellFormed()).toBe(true);

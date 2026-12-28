@@ -7,7 +7,7 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import { getHubService } from '@/services/huggingface-hub/hub-service.js';
-import { parseRepoId } from '@/services/huggingface-hub/identifiers.js';
+import { isNamespace, parseRepoId } from '@/services/huggingface-hub/identifiers.js';
 import { hasLetterOrDigit } from '@/services/huggingface-hub/plain-text.js';
 import {
   HUB_LINK_CAP,
@@ -19,7 +19,14 @@ import { applyCountLimit, countLimit, HUB_PAGE_CAP } from '../count-limit.js';
 import { hubCursor } from '../cursor.js';
 import { linkFields, linkLimitsOutput, ROW_LIST_ITEMS, shortenLists } from '../long-lists.js';
 import { checkNames } from '../name-checks.js';
-import { listFilters, searchEnrichment, searchNotice, searchTrailer } from '../notices.js';
+import {
+  joinNotices,
+  listFilters,
+  sdkNotice,
+  searchEnrichment,
+  searchNotice,
+  searchTrailer,
+} from '../notices.js';
 import {
   activityFields,
   fieldLine,
@@ -33,10 +40,10 @@ import {
   authorInput,
   cursorInput,
   foldEnum,
+  latinQueryInput,
   MAX_CHARS,
-  nextCursorOutput,
   optionalText,
-  queryInput,
+  searchCursorOutput,
   tagsInput,
 } from '../schema-helpers.js';
 
@@ -44,14 +51,14 @@ const TOOL = 'hfhub_search_spaces';
 
 export const searchSpaces = tool(TOOL, {
   title: 'Search Hub Spaces',
-  description: `Search public Spaces, the demo apps hosted on the Hugging Face Hub, by SDK, author, tag, or the model or dataset they use. Filters combine with AND. The query matches words in repository IDs, not titles or descriptions. Each row gives the title, short description, SDK, running state, declared license, linked models and datasets, and likes. A row shows the first ${ROW_LIST_ITEMS} linked models and the first ${ROW_LIST_ITEMS} linked datasets; for the rest, call hfhub_get_repo with full_lists. Spaces have no download counts, and the Hub cannot filter them by license. The Hub reports no match total; next_cursor means more follow. Open one Space with hfhub_get_repo.`,
+  description: `Search public Spaces, the demo apps hosted on the Hugging Face Hub, by SDK tag, author, tag, or the model or dataset they use. Filters combine with AND. The query matches words in repository IDs, not titles or descriptions. Each row gives the title, short description, configured SDK, running state, declared license, linked models and datasets, and likes. A row shows the first ${ROW_LIST_ITEMS} linked models and the first ${ROW_LIST_ITEMS} linked datasets; for the rest, call hfhub_get_repo with full_lists. Spaces have no download counts, and the Hub cannot filter them by license. The Hub reports no match total; next_cursor can lead to an empty page. Open one Space with hfhub_get_repo.`,
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
-    query: queryInput,
+    query: latinQueryInput,
     author: authorInput,
     sdk: z
       .preprocess(foldEnum(SPACE_SDKS), z.enum(SPACE_SDKS).optional())
-      .describe('SDK the Space is built on.'),
+      .describe('SDK tag a Space must carry. Its configured SDK can differ.'),
     uses_model: optionalText(MAX_CHARS.id).describe(
       `ID of a model the Space links. Matches only the spelling the Space lists: gpt2 and openai-community/gpt2 find different Spaces. The Hub searches only the first ${HUB_LINK_CAP} linked models of a Space, so one that links more can be missing.`,
     ),
@@ -77,7 +84,7 @@ export const searchSpaces = tool(TOOL, {
             repo_id: z.string().describe('Space ID. Pass it to the other tools as repo_id.'),
             title: z.string().optional().describe('Title the author gave it.'),
             short_description: z.string().optional().describe("The author's one-line summary."),
-            sdk: z.string().optional().describe('SDK it is built on.'),
+            sdk: z.string().optional().describe('Configured SDK, when the Hub reports it.'),
             runtime_stage: z
               .string()
               .optional()
@@ -96,11 +103,23 @@ export const searchSpaces = tool(TOOL, {
           .describe('One Space.'),
       )
       .describe('Spaces on this page, in sort order.'),
-    next_cursor: nextCursorOutput,
+    next_cursor: searchCursorOutput,
   }),
-  enrichment: searchEnrichment,
+  enrichment: {
+    ...searchEnrichment,
+    notice: searchEnrichment.notice.describe(
+      'A lowered limit, a difference between the SDK tag and configured SDK, incomplete matches, or why nothing matched and what to try, including corrected account and repository names.',
+    ),
+  },
   enrichmentTrailer: searchTrailer,
   errors: [
+    {
+      reason: 'invalid_author',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'author is not a Hub namespace or profile address',
+      recovery:
+        'Pass the namespace before the slash as author, or the whole repository ID as query.',
+    },
     {
       reason: 'invalid_query',
       code: JsonRpcErrorCode.ValidationError,
@@ -137,6 +156,9 @@ export const searchSpaces = tool(TOOL, {
     ctx.enrich({ appliedSort: input.sort, appliedFilters: [] });
     if (input.query !== undefined && !hasLetterOrDigit(input.query)) {
       throw ctx.fail('invalid_query', 'query has no letter or digit to match in a repository ID.');
+    }
+    if (input.author !== undefined && !isNamespace(input.author)) {
+      throw ctx.fail('invalid_author', 'author must name one Hub user or organization.');
     }
     const usesModel =
       input.uses_model === undefined ? undefined : parseRepoId('model', input.uses_model);
@@ -185,14 +207,17 @@ export const searchSpaces = tool(TOOL, {
       { cursor: input.cursor, page },
       ctx,
     );
-    const notice = searchNotice({
-      noun: 'Spaces',
-      input,
-      appliedFilters,
-      limitNotice: limit.notice,
-      names,
-      page,
-    });
+    const notice = joinNotices(
+      searchNotice({
+        noun: 'Spaces',
+        input,
+        appliedFilters,
+        limitNotice: limit.notice,
+        names,
+        page,
+      }),
+      sdkNotice(input.sdk, page.rows),
+    );
     if (notice) ctx.enrich.notice(notice);
 
     return {
@@ -211,7 +236,7 @@ export const searchSpaces = tool(TOOL, {
             `### ${escapeMarkdownInline(space.repo_id)}`,
             fieldLine({ Title: space.title, Description: space.short_description }),
             fieldLine({
-              SDK: space.sdk,
+              'Configured SDK': space.sdk,
               State: space.runtime_stage,
               License: licenseField(space.licenses),
             }),

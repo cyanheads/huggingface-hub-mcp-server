@@ -8,7 +8,7 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { ADVERSARIAL_STRINGS, fuzzTool } from '@cyanheads/mcp-ts-core/testing/fuzz';
 import type { AnyToolDefinition } from '@cyanheads/mcp-ts-core/tools';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getRepo } from '@/mcp-server/tools/definitions/get-repo.tool.js';
 import { listFiles } from '@/mcp-server/tools/definitions/list-files.tool.js';
@@ -60,7 +60,7 @@ afterEach(() => {
 /** Runs a property from a fixed seed, each run on a service of its own. */
 const check = <T>(arbitrary: fc.Arbitrary<T>, numRuns: number, test: (value: T) => Promise<void>) =>
   fc.assert(
-    fc.asyncProperty(arbitrary, async (value) => {
+    fc.property(arbitrary, async (value) => {
       resetService();
       await test(value);
     }),

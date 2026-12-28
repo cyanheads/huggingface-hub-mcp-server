@@ -17,6 +17,7 @@ import {
   foldRepoType,
   gatedInput,
   languageInput,
+  latinQueryInput,
   licenseInput,
   nameContainsInput,
   optionalFlag,
@@ -192,6 +193,7 @@ describe('toList', () => {
 describe('optional text inputs', () => {
   const INPUTS = [
     ['query', queryInput, 200],
+    ['dataset or Space query', latinQueryInput, 200],
     ['author', authorInput, 96],
     ['name_contains', nameContainsInput, 200],
     ['arxiv_id', arxivIdInput, 300],
@@ -252,6 +254,15 @@ describe('optional text inputs', () => {
     ['sentence\u2011transformers', 'sentence-transformers'],
     ['\u201copenai\u201d', 'openai'],
     ['"sentence\u2013transformers"', 'sentence-transformers'],
+    ['huggingface.co/01-ai/', '01-ai'],
+    ['https://huggingface.co/a.git#tab', 'a.git'],
+    ['HF.CO/a_b.c?tab=datasets', 'a_b.c'],
+    ['https://www.huggingface.co/Case/', 'Case'],
+    ['hf.co/a–b/#top', 'a-b'],
+    ['account/', 'account'],
+    ['“openai”/', 'openai'],
+    ['“openai/”', 'openai'],
+    ['www.hf.co/Example', 'Example'],
     ['open"ai', 'open"ai'],
     ['\u201c\u201d', '\u201c\u201d'],
     ['\u2013', '\u2013'],
@@ -274,6 +285,20 @@ describe('optional text inputs', () => {
     const longest = 'x'.repeat(200);
     expect(queryInput.parse(`"${longest}"`)).toBe(longest);
     expect(queryInput.safeParse(`"${longest}x"`).success).toBe(false);
+  });
+
+  it('folds Latin accents alone before the dataset and Space length check', () => {
+    const mixed = 'नमस्ते 한글 が か\u3099 й и\u0306';
+    expect(latinQueryInput.parse(`${mixed}–“fíneweb”`)).toBe(`${mixed}-fineweb`);
+    expect(latinQueryInput.parse('a\u0301'.repeat(200))).toBe('a'.repeat(200));
+    expect(latinQueryInput.safeParse('á'.repeat(201)).success).toBe(false);
+    expect(latinQueryInput.parse('\u0301')).toBe('\u0301');
+  });
+
+  it('counts only the namespace in a pasted profile', () => {
+    const name = 'x'.repeat(96);
+    expect(authorInput.parse(`“https://huggingface.co/${name}/?tab=models#x”`)).toBe(name);
+    expect(authorInput.safeParse(`hf.co/${name}x`).success).toBe(false);
   });
 
   it.each([
@@ -384,7 +409,7 @@ describe('sections', () => {
   it('is an optional list of whole numbers without a maximum', () => {
     expect(advertised(sectionsInput)).toEqual({
       required: false,
-      schema: { type: 'array', maxItems: 100, items: { type: 'integer', minimum: 0 } },
+      schema: { type: 'array', items: { type: 'integer', minimum: 0 } },
     });
   });
 
@@ -410,10 +435,11 @@ describe('sections', () => {
     expect(sectionsInput.safeParse(value).success).toBe(false);
   });
 
-  it('takes 100 sections and refuses 101', () => {
+  it('keeps valid indices beyond the first 100 and validates every element', () => {
     const sections = Array.from({ length: 101 }, (_, index) => index);
     expect(sectionsInput.parse(sections.slice(0, 100))).toHaveLength(100);
-    expect(sectionsInput.safeParse(sections).success).toBe(false);
+    expect(sectionsInput.parse(sections)).toEqual(sections);
+    expect(sectionsInput.safeParse([...sections, 2.5]).success).toBe(false);
   });
 });
 

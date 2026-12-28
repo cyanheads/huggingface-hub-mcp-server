@@ -166,7 +166,6 @@ describe('definition', () => {
       sections: described({
         type: 'array',
         items: { type: 'integer', minimum: 0 },
-        maxItems: 100,
       }),
     });
   });
@@ -501,6 +500,21 @@ describe('a longer card', () => {
 describe('sections', () => {
   const CARD = '---\na: 1\n---\nIntro.\n# One\n## Two\n### Three\n';
 
+  it.each([100, 101, 401])('reads %i repeated indices once in document order', async (count) => {
+    const { data } = await readText(CARD, { sections: [...Array(count - 1).fill(4), '0'] });
+    expect(data.sections.map(({ index }) => index)).toEqual([0, 4]);
+    expect(paths()).toEqual([PATH]);
+  });
+
+  it('returns a long selection in document order on both surfaces', async () => {
+    const numbers = Array.from({ length: 250 }, (_, index) => index + 1);
+    const body = numbers.map((n) => `# Heading ${n}\n${'x'.repeat(100)}\n`).join('');
+    const { data } = await readText(body, { sections: numbers.toReversed() });
+    expect(data.sections.map(({ index }) => index)).toEqual(numbers);
+    expect(joined(data)).toBe(body);
+    expect(paths()).toEqual([PATH]);
+  });
+
   it.each([
     ['one number', [2], [2]],
     ['numbers out of order and repeated', [4, 0, 2, 4, 0], [0, 2, 4]],
@@ -519,6 +533,7 @@ describe('sections', () => {
 
   it.each([
     ['past the end', CARD, [5], '5', /\b0\D+4\b/],
+    ['after many valid indices', CARD, [...Array(101).fill(0), 5], '5', /\b0\D+4\b/],
     ['past the end, among known ones', CARD, [1, 99, 7], '99, 7', /\b0\D+4\b/],
     ['0 on a card without metadata', '# One\n# Two\n', [0], '0', /\b1\D+2\b/],
     ['1 on a card that is only metadata', '---\na: 1\n---\n', [1], '1', /\b0\D+0\b/],
@@ -534,18 +549,15 @@ describe('sections', () => {
     },
   );
 
-  it.each([
-    [[-1]],
-    [[1.5]],
-    [['intro']],
-    ['Limitations'],
-    [Array.from({ length: 101 }, (_, index) => index)],
-  ])('refuses %j without a request', async (sections) => {
-    const failure = await failTool(readCard, { ...ARGS, sections });
-    expect(failure.code).toBe(JsonRpcErrorCode.InvalidParams);
-    expect(failure.text).toContain('sections');
-    expect(hub.requests()).toEqual([]);
-  });
+  it.each([[[-1]], [[1.5]], [['intro']], ['Limitations'], [[...Array(101).fill(0), -1]]])(
+    'refuses %j without a request',
+    async (sections) => {
+      const failure = await failTool(readCard, { ...ARGS, sections });
+      expect(failure.code).toBe(JsonRpcErrorCode.InvalidParams);
+      expect(failure.text).toContain('sections');
+      expect(hub.requests()).toEqual([]);
+    },
+  );
 });
 
 describe('a README that is not there or empty', () => {

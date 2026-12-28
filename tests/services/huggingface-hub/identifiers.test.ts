@@ -3,7 +3,7 @@
  * @module tests/services/huggingface-hub/identifiers.test
  */
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import {
   currentRepoId,
@@ -86,6 +86,7 @@ describe('parseRepoId', () => {
       ['huggingface.co/example-model', 'model', 'example-model'],
       // The Hub redirects the www name to the bare one.
       ['www.huggingface.co/example-org/example-model', 'model', 'example-org/example-model'],
+      ['www.hf.co/example-org/example-model', 'model', 'example-org/example-model'],
       [
         'https://www.huggingface.co/datasets/example-org/example-data',
         'dataset',
@@ -374,8 +375,8 @@ describe('parseRepoId', () => {
     expect(parseRepoId('model', address.padEnd(301, 'x'))).toEqual(refused);
   });
 
-  it('accepts only IDs that survive the URL parser', () => {
-    fc.assert(
+  it('accepts only IDs that survive the URL parser', async () => {
+    await fc.assert(
       fc.property(hostileText, fc.constantFrom('', 'org/', 'https://hf.co/'), (text, prefix) => {
         const parsed = parseRepoId('model', prefix + text);
         if (!parsed.ok) return;
@@ -391,7 +392,7 @@ describe('parseRepoId', () => {
 });
 
 describe('isNamespace', () => {
-  it.each(['Qwen', 'a', '01-ai', 'example_org', 'a.b', '_x', 'x'.repeat(96)])(
+  it.each(['Qwen', 'a', '01-ai', 'example_org', 'a.b', 'a.git', '_x', 'x'.repeat(96)])(
     'takes %j',
     (name) => {
       expect(isNamespace(name)).toBe(true);
@@ -418,7 +419,6 @@ describe('isNamespace', () => {
     'a\n',
     'sentence\u2011transformers',
     '\u00e9cole',
-    'a.git',
     'x'.repeat(97),
   ])('refuses %j', (text) => {
     expect(isNamespace(text)).toBe(false);
@@ -497,8 +497,8 @@ describe('parseRevision', () => {
     }
   });
 
-  it('accepts only revisions that survive the URL parser as one segment', () => {
-    fc.assert(
+  it('accepts only revisions that survive the URL parser as one segment', async () => {
+    await fc.assert(
       fc.property(hostileText, (text) => {
         const parsed = parseRevision(text);
         if (parsed.ok) {
@@ -566,8 +566,8 @@ describe('parsePath', () => {
     expect(parsePath(input)).toEqual(refused);
   });
 
-  it('accepts only paths that survive the URL parser segment by segment', () => {
-    fc.assert(
+  it('accepts only paths that survive the URL parser segment by segment', async () => {
+    await fc.assert(
       fc.property(hostileText, (text) => {
         const parsed = parsePath(text);
         if (parsed.ok) expect(survivesUrlParser(parsed.value.split('/'))).toBe(true);

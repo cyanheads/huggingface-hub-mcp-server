@@ -10,6 +10,7 @@ import {
   listFilters,
   type NameChecks,
   type SearchOutcome,
+  sdkNotice,
   searchNotice,
   searchTrailer,
 } from '@/mcp-server/tools/notices.js';
@@ -24,6 +25,23 @@ const filter = (fields: Partial<ResolvedFilter>): ResolvedFilter => ({
   suggestions: [],
   value: 'x',
   ...fields,
+});
+
+describe('sdkNotice', () => {
+  it('counts only known differences, across the whole page', () => {
+    expect(sdkNotice('static', [{ sdk: 'docker' }])).toBe(
+      '1 of 1 Space here carries the static tag but is built with another SDK. Check sdk on each row.',
+    );
+    expect(
+      sdkNotice(
+        'static',
+        Array.from({ length: 1000 }, (_, i) => (i === 999 ? { sdk: 'docker' } : {})),
+      ),
+    ).toContain('1 of 1000 Spaces');
+    expect(sdkNotice(undefined, [{ sdk: 'docker' }])).toBeUndefined();
+    expect(sdkNotice('docker', [{}, { sdk: 'docker' }])).toBeUndefined();
+    expect(sdkNotice('docker', [])).toBeUndefined();
+  });
 });
 
 /** A first page without rows, for a search that sent nothing. */

@@ -4,11 +4,16 @@
  */
 
 import { z } from '@cyanheads/mcp-ts-core';
-import { internalError, McpError, serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
+import {
+  internalError,
+  McpError,
+  serviceUnavailable,
+  validationError,
+} from '@cyanheads/mcp-ts-core/errors';
 import { type Copy, DailyCopy } from './cache.js';
 import { type HubHttp, type HubScope, readJson } from './http.js';
 import { dropUndefined } from './normalize.js';
-import { plainQuotes, plainValue, withoutAccents } from './plain-text.js';
+import { plainQuotes, plainValue, unquoteValue, withoutAccents } from './plain-text.js';
 import { type HubTag, TagSchema } from './schemas.js';
 import type {
   ResolvedFilter,
@@ -215,7 +220,7 @@ export class VocabularyStore {
     };
   }
 
-  /** Matches a filter value against its list: as written, then in its plain form, then as a language name without its accents. When the list cannot be read, the value is `unchecked`. */
+  /** Matches the written value before its plain form. An unavailable list leaves the value unchecked. An empty result fails as `invalid_filter` in either case. */
   async resolve(
     repoType: VocabularyRepoType,
     kind: VocabularyKind,
@@ -226,20 +231,31 @@ export class VocabularyStore {
     const prefix = isTagInput(repoType, kind) ? '' : `${listName(repoType, kind)}:`;
     const written = withoutPrefix(input, prefix).trim();
     // Quotes can stand around the prefix too, so it is looked for again inside them.
-    const plain = plainValue(withoutPrefix(plainValue(written), prefix).trim());
+    const unquoted = plainValue(written);
+    const rest = withoutPrefix(unquoted, prefix).trim();
+    const plain = input !== written || rest !== unquoted ? unquoteValue(rest) : plainValue(rest);
     const unmatched = { input, kind, repoType, value: plain, otherCodes: [], suggestions: [] };
 
-    let list: LoadedList;
+    let list: LoadedList | undefined;
     try {
       list = (await this.#list(repoType, kind, signal)).value;
     } catch (error) {
       if (signal.aborted || !(error instanceof McpError)) throw error;
-      return { ...unmatched, status: 'unchecked' };
     }
     const match =
-      findMatch(list, kind, written) ??
-      findMatch(list, kind, plain) ??
-      (kind === 'language' ? findBareLanguage(list, plain) : undefined);
+      list &&
+      (findMatch(list, kind, written) ??
+        findMatch(list, kind, plain) ??
+        (kind === 'language' ? findBareLanguage(list, plain) : undefined));
+    if ((match?.value ?? plain) === '') {
+      throw validationError(`${kind} has no value after its prefix.`, {
+        reason: 'invalid_filter',
+        recovery: {
+          hint: `Pass a value for ${kind} or omit it. Check hfhub_lookup_vocabulary (repo_type: ${repoType}, kind: ${kind}) for values.`,
+        },
+      });
+    }
+    if (!list) return { ...unmatched, status: 'unchecked' };
     return match
       ? { ...unmatched, ...match, status: 'listed' }
       : { ...unmatched, status: 'unlisted', suggestions: suggest(list, kind, plain) };

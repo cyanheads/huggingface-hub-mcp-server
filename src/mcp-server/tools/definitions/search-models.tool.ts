@@ -7,7 +7,7 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import { getHubService } from '@/services/huggingface-hub/hub-service.js';
-import { parseArxivId, parseRepoId } from '@/services/huggingface-hub/identifiers.js';
+import { isNamespace, parseArxivId, parseRepoId } from '@/services/huggingface-hub/identifiers.js';
 import { hasLetterOrDigit, plainWords } from '@/services/huggingface-hub/plain-text.js';
 import {
   BASE_MODEL_RELATIONS,
@@ -39,10 +39,10 @@ import {
   languageInput,
   licenseInput,
   MAX_CHARS,
-  nextCursorOutput,
   optionalNumber,
   optionalText,
   queryInput,
+  searchCursorOutput,
   tagsInput,
   wholeNumber,
 } from '../schema-helpers.js';
@@ -66,16 +66,16 @@ function toProviders(text: string): string {
 export const searchModels = tool(TOOL, {
   title: 'Search Hub models',
   description:
-    "Search public models on the Hugging Face Hub by task, library, language, license, author, base model, training dataset, paper, parameter count, gating, or the hosted API that serves them, and rank them by downloads, likes, trend, or date. Filters combine with AND. The query matches words in repository IDs, not model card text. Each row gives the model's task, library, declared license, gating, parameter count, base model, live inference providers, downloads, and likes. The Hub reports no match total; next_cursor means more follow. Get exact task, library, license, and language values from hfhub_lookup_vocabulary, and open one model with hfhub_get_repo, which also says when the author names a newer version.",
+    "Search public models on the Hugging Face Hub by task, library tag, language, license, author, base model, training dataset, paper, parameter count, gating, or the hosted API that serves them, and rank them by downloads, likes, trend, or date. Filters combine with AND. The query matches words in repository IDs, not model card text. Each row gives the model's task, primary library, declared license, gating, parameter count, base model, live inference providers, downloads, and likes. The Hub reports no match total; next_cursor can lead to an empty page. Get exact task, library, license, and language values from hfhub_lookup_vocabulary, and open one model with hfhub_get_repo, which also says when the author names a newer version.",
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     query: queryInput,
     author: authorInput,
     task: optionalText(MAX_CHARS.filterValue).describe(
-      'The primary task of the model, such as automatic-speech-recognition.',
+      'Primary task, such as automatic-speech-recognition. The pipeline_tag: prefix is optional.',
     ),
     library: optionalText(MAX_CHARS.filterValue).describe(
-      "Library the model is made for, such as transformers or diffusers. The Hub's own list is partial, so a value missing from it can still match.",
+      "Library tag, such as transformers or library:diffusers. The primary library can differ. The Hub's list is partial, so an unlisted tag can still match.",
     ),
     language: languageInput,
     license: licenseInput,
@@ -121,7 +121,7 @@ export const searchModels = tool(TOOL, {
           .object({
             repo_id: z.string().describe('Model ID. Pass it to the other tools as repo_id.'),
             task: z.string().optional().describe('Primary task. Absent when the model has none.'),
-            library: z.string().optional().describe('Library the model is made for.'),
+            library: z.string().optional().describe('Primary library, when the Hub reports it.'),
             parameter_count: z
               .number()
               .optional()
@@ -148,11 +148,26 @@ export const searchModels = tool(TOOL, {
           .describe('One model.'),
       )
       .describe('Models on this page, in sort order.'),
-    next_cursor: nextCursorOutput,
+    next_cursor: searchCursorOutput,
   }),
   enrichment: searchEnrichment,
   enrichmentTrailer: searchTrailer,
   errors: [
+    {
+      reason: 'invalid_author',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'author is not a Hub namespace or profile address',
+      recovery:
+        'Pass the namespace before the slash as author, or the whole repository ID as query.',
+    },
+    {
+      reason: 'invalid_filter',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'a filter has no value after its prefix',
+      recovery:
+        'Pass a value after the prefix or omit the filter. Check hfhub_lookup_vocabulary for values.',
+      thrownBy: 'service',
+    },
     {
       reason: 'invalid_query',
       code: JsonRpcErrorCode.ValidationError,
@@ -216,6 +231,9 @@ export const searchModels = tool(TOOL, {
     ctx.enrich({ appliedSort: input.sort, appliedFilters: [] });
     if (input.query !== undefined && !hasLetterOrDigit(input.query)) {
       throw ctx.fail('invalid_query', 'query has no letter or digit to match in a repository ID.');
+    }
+    if (input.author !== undefined && !isNamespace(input.author)) {
+      throw ctx.fail('invalid_author', 'author must name one Hub user or organization.');
     }
     if (input.base_model_relation !== undefined && input.base_model === undefined) {
       throw ctx.fail(
@@ -365,7 +383,7 @@ export const searchModels = tool(TOOL, {
             `### ${escapeMarkdownInline(model.repo_id)}`,
             fieldLine({
               Task: model.task,
-              Library: model.library,
+              'Primary library': model.library,
               License: licenseField(model.licenses),
               Gated: model.gated,
               Parameters: model.parameter_count,

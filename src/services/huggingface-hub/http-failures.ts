@@ -31,7 +31,7 @@ const PASSING_VIEWER_CODES: ReadonlySet<string> = new Set([
 /** The parts of the fetch helper's error for a non-2xx answer that its classification reads. */
 const HttpFailureSchema = z.object({
   status: z.number(),
-  retryAfter: z.string().optional(),
+  retryAfter: z.number().optional(),
   headers: z
     .object({
       location: z.string().optional(),
@@ -45,12 +45,11 @@ const HttpFailureSchema = z.object({
 /** Seconds until the quota window resets, from `RateLimit: "api";r=0;t=118`, else from `Retry-After`. */
 function secondsToReset(
   rateLimit: string | undefined,
-  retryAfter: string | undefined,
+  retryAfter: number | undefined,
 ): number | undefined {
-  const seconds = /;\s*t=(\d+)/.exec(rateLimit ?? '')?.[1] ?? /^\d+$/.exec(retryAfter ?? '')?.[0];
-  if (seconds !== undefined) return Math.max(1, Number(seconds));
-  const date = Date.parse(retryAfter ?? '');
-  return Number.isNaN(date) ? undefined : Math.max(1, Math.ceil((date - Date.now()) / 1_000));
+  const reset = /;\s*t=(\d+)/.exec(rateLimit ?? '')?.[1];
+  const seconds = reset === undefined ? retryAfter : Number(reset);
+  return seconds === undefined ? undefined : Math.max(1, seconds);
 }
 
 /** Whether a 400 is about `inference_provider`. The Hub words a refused `expand[]` field the same way, and names the place of that one alone. */

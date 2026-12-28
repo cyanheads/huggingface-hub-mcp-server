@@ -31,6 +31,8 @@ const strict = await hub.load(importTool, { clampLimits: false });
 
 /** Recovery texts, word for word from docs/design.md. */
 const RECOVERY = {
+  invalid_name_filter:
+    'Pass a visible name fragment in name_contains, or omit it to list all entries.',
   invalid_repo_id:
     'Pass repo_id as namespace/name, exactly as hfhub_search_models, hfhub_search_datasets, or hfhub_search_spaces returns it, with the matching repo_type.',
   repo_not_found:
@@ -285,8 +287,20 @@ describe('refs', () => {
 });
 
 describe('name_contains', () => {
+  it.each(['\u0301', ' \u0301 \u0308 '])(
+    'refuses %j before fetching refs',
+    async (name_contains) => {
+      expectFailure(
+        await failTool(listRefs, { ...ARGS, name_contains }),
+        refused('invalid_name_filter'),
+      );
+      expect(hub.requests()).toEqual([]);
+    },
+  );
+
   it.each([
     ['part of a name', 'v1', ['v1.4.0', 'v1.0']],
+    ['a dot beside a combining mark', '.\u0301', ['v1.4.0', 'v1.0']],
     ['any case', 'MAIN', ['main', 'all_domains']],
     ['every word, in any order', '05 release', ['release/2024-05']],
     ['words on two lines', 'release\n2024', ['release/2024-05']],

@@ -21,6 +21,7 @@ import {
   filterByWords,
   foldEnum,
   foldRepoType,
+  hasNameFragment,
   nameContainsInput,
   nextCursorOutput,
 } from '../schema-helpers.js';
@@ -55,7 +56,7 @@ export const lookupVocabulary = tool(TOOL, {
         'Which list to read. subtask, modality, format, and size_category exist for datasets only.',
       ),
     name_contains: nameContainsInput.describe(
-      'Words to find in a value, its label, or its tag, such as Japanese or license:mit. Every word must appear; case, accents, and the style of dashes and quotes are ignored. Omit for the whole list.',
+      'Words to find in a value, its label, or its tag, such as Japanese or license:mit. Every word must appear. Matching ignores case, accents, and the style of dashes and quotes. Include a fragment that remains after removing accents, or omit for the whole list.',
     ),
     limit: countLimit(undefined, 25).describe('Entries to return per page.'),
     cursor: cursorInput,
@@ -115,6 +116,12 @@ export const lookupVocabulary = tool(TOOL, {
         'Call hfhub_lookup_vocabulary again in a minute, or search with your best value: hfhub_search_models and hfhub_search_datasets also send a value they cannot check.',
     },
     {
+      reason: 'invalid_name_filter',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'Nothing remains in name_contains after removing accents and spaces',
+      recovery: 'Pass a visible name fragment in name_contains, or omit it to list all entries.',
+    },
+    {
       reason: 'invalid_cursor',
       code: JsonRpcErrorCode.ValidationError,
       when: 'The cursor is malformed or came from another call',
@@ -138,6 +145,12 @@ export const lookupVocabulary = tool(TOOL, {
     const filterInput = FILTER_INPUTS[kind][repo_type];
     if (filterInput === undefined) {
       throw ctx.fail('unsupported_kind', `The Hub publishes no ${kind} list for models.`);
+    }
+    if (name_contains !== undefined && !hasNameFragment(name_contains)) {
+      throw ctx.fail(
+        'invalid_name_filter',
+        'Removing accents leaves no text to match in name_contains.',
+      );
     }
     const cursors = offsetCursor(TOOL, { repo_type, kind, name_contains });
     const start = cursors.read(input.cursor);

@@ -3,7 +3,7 @@
  * @module tests/services/huggingface-hub/card.test
  */
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { type CardSection, splitCard } from '@/services/huggingface-hub/card.js';
 import { readContent, sliceText } from '@/services/huggingface-hub/text-file.js';
@@ -345,13 +345,13 @@ describe('offset', () => {
 });
 
 describe('generated cards', () => {
-  it('joins back into any text, with sections numbered in order', () => {
+  it('joins back into any text, with sections numbered in order', async () => {
     const line = fc.oneof(
       fc.constantFrom('---', '# A', '## B ##', '```', '````', '~~~', '```py', '    ```', '#', ''),
       fc.constantFrom(' ', '\t', 'text', '# in code', '---  ', ' ---', '\r', '# A\r'),
       fc.string({ unit: 'binary', maxLength: 8 }),
     );
-    fc.assert(
+    await fc.assert(
       fc.property(fc.array(line, { maxLength: 30 }), fc.boolean(), (lines, finalBreak) => {
         const card = lines.join('\n') + (finalBreak ? '\n' : '');
         const sections = splitCard(card);
@@ -393,8 +393,8 @@ describe('generated cards', () => {
     body: blocks,
   });
 
-  it('finds exactly the headings a card was built from', () => {
-    fc.assert(
+  it('finds exactly the headings a card was built from', async () => {
+    await fc.assert(
       fc.property(
         fc.option(fc.constantFrom([], ['license: mit'], ['# comment', 'a: |', '  # b', '  ---'])),
         fc.integer({ min: 0, max: 2 }),

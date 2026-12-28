@@ -140,12 +140,11 @@ describe('codeSpan and code', () => {
   });
 
   it.each(['n<1K\r\n\r\n## Note', 'n<1K\r\r## Note'])(
-    'reads the carriage returns of %j as line breaks, as every field does',
+    'preserves the exact line endings of %j in code and text fields',
     (text) => {
-      const broken = 'n<1K\n\n## Note';
       expect(fieldsOf(fieldLine({ Code: code(text), Text: text }))).toEqual({
-        Code: broken,
-        Text: broken,
+        Code: text,
+        Text: text,
       });
     },
   );

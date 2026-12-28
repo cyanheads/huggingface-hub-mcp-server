@@ -7,7 +7,7 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import { getHubService } from '@/services/huggingface-hub/hub-service.js';
-import { parseArxivId } from '@/services/huggingface-hub/identifiers.js';
+import { isNamespace, parseArxivId } from '@/services/huggingface-hub/identifiers.js';
 import { hasLetterOrDigit } from '@/services/huggingface-hub/plain-text.js';
 import {
   DATASET_SORTS,
@@ -44,11 +44,11 @@ import {
   foldEnum,
   gatedInput,
   languageInput,
+  latinQueryInput,
   licenseInput,
   MAX_CHARS,
-  nextCursorOutput,
   optionalText,
-  queryInput,
+  searchCursorOutput,
   tagsInput,
 } from '../schema-helpers.js';
 
@@ -56,13 +56,13 @@ const TOOL = 'hfhub_search_datasets';
 
 export const searchDatasets = tool(TOOL, {
   title: 'Search Hub datasets',
-  description: `Search public datasets on the Hugging Face Hub by task, language, license, row-count bucket, modality, file format, author, paper, or gating, and rank them by downloads, likes, trend, date, or size in bytes. Filters combine with AND. The query matches words in repository IDs, not descriptions. Each row gives the dataset's description excerpt, tasks, declared licenses, row-count bucket, size in bytes, formats, languages, gating, and downloads. A row shows the first ${ROW_LIST_ITEMS} languages; for the rest, call hfhub_get_repo with full_lists. The Hub reports no match total; next_cursor means more follow. Get exact filter values from hfhub_lookup_vocabulary with repo_type dataset, and open one dataset with hfhub_get_repo. To find benchmarks that have a leaderboard, pass benchmark:official in tags; hfhub_get_repo reads the leaderboard.`,
+  description: `Search public datasets on the Hugging Face Hub by task, language, license, row-count bucket, modality, file format, author, paper, or gating, and rank them by downloads, likes, trend, date, or size in bytes. Filters combine with AND. The query matches words in repository IDs, not descriptions. Each row gives the dataset's description excerpt, tasks, declared licenses, row-count bucket, size in bytes, formats, languages, gating, and downloads. A row shows the first ${ROW_LIST_ITEMS} languages; for the rest, call hfhub_get_repo with full_lists. The Hub reports no match total; next_cursor can lead to an empty page. Get exact filter values from hfhub_lookup_vocabulary with repo_type dataset, and open one dataset with hfhub_get_repo. To find benchmarks that have a leaderboard, pass benchmark:official in tags; hfhub_get_repo reads the leaderboard.`,
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
-    query: queryInput,
+    query: latinQueryInput,
     author: authorInput,
     task: optionalText(MAX_CHARS.filterValue).describe(
-      'Task category, such as question-answering. Finer tasks go in tags, as task_ids:extractive-qa.',
+      'Task category, such as question-answering. The task_categories: prefix is optional. Finer tasks go in tags, as task_ids:extractive-qa.',
     ),
     language: languageInput,
     license: licenseInput,
@@ -70,10 +70,10 @@ export const searchDatasets = tool(TOOL, {
       .preprocess(foldEnum(SIZE_CATEGORIES), z.enum(SIZE_CATEGORIES).optional())
       .describe('Bucket for the number of rows, not bytes.'),
     modality: optionalText(MAX_CHARS.filterValue).describe(
-      'Kind of data, such as text, image, or audio.',
+      'Kind of data, such as text, image, or audio. The modality: prefix is optional.',
     ),
     format: optionalText(MAX_CHARS.filterValue).describe(
-      'File format, such as parquet, json, or csv.',
+      'File format, such as parquet, json, or csv. The format: prefix is optional.',
     ),
     arxiv_id: arxivIdInput,
     gated: gatedInput,
@@ -125,11 +125,26 @@ export const searchDatasets = tool(TOOL, {
           .describe('One dataset.'),
       )
       .describe('Datasets on this page, in sort order.'),
-    next_cursor: nextCursorOutput,
+    next_cursor: searchCursorOutput,
   }),
   enrichment: searchEnrichment,
   enrichmentTrailer: searchTrailer,
   errors: [
+    {
+      reason: 'invalid_author',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'author is not a Hub namespace or profile address',
+      recovery:
+        'Pass the namespace before the slash as author, or the whole repository ID as query.',
+    },
+    {
+      reason: 'invalid_filter',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'a filter has no value after its prefix',
+      recovery:
+        'Pass a value after the prefix or omit the filter. Check hfhub_lookup_vocabulary for values.',
+      thrownBy: 'service',
+    },
     {
       reason: 'invalid_query',
       code: JsonRpcErrorCode.ValidationError,
@@ -166,6 +181,9 @@ export const searchDatasets = tool(TOOL, {
     ctx.enrich({ appliedSort: input.sort, appliedFilters: [] });
     if (input.query !== undefined && !hasLetterOrDigit(input.query)) {
       throw ctx.fail('invalid_query', 'query has no letter or digit to match in a repository ID.');
+    }
+    if (input.author !== undefined && !isNamespace(input.author)) {
+      throw ctx.fail('invalid_author', 'author must name one Hub user or organization.');
     }
     const arxivId = input.arxiv_id === undefined ? undefined : parseArxivId(input.arxiv_id);
     if (arxivId?.ok === false) throw ctx.fail('invalid_arxiv_id', arxivId.message);

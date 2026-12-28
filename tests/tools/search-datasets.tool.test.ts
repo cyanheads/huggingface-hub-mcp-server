@@ -33,6 +33,10 @@ const strict = await hub.load(importTool, { clampLimits: false });
 
 /** Recovery texts, word for word from docs/design.md. */
 const RECOVERY = {
+  invalid_author:
+    'Pass the namespace before the slash as author, or the whole repository ID as query.',
+  invalid_filter:
+    'Pass a value after the prefix or omit the filter. Check hfhub_lookup_vocabulary for values.',
   invalid_query:
     'Pass a word from the repository ID as query, or omit query to search with the other filters alone, then call hfhub_search_datasets again.',
   invalid_arxiv_id:
@@ -117,7 +121,7 @@ describe('definition', () => {
       name: 'hfhub_search_datasets',
       title: 'Search Hub datasets',
       description:
-        "Search public datasets on the Hugging Face Hub by task, language, license, row-count bucket, modality, file format, author, paper, or gating, and rank them by downloads, likes, trend, date, or size in bytes. Filters combine with AND. The query matches words in repository IDs, not descriptions. Each row gives the dataset's description excerpt, tasks, declared licenses, row-count bucket, size in bytes, formats, languages, gating, and downloads. A row shows the first 10 languages; for the rest, call hfhub_get_repo with full_lists. The Hub reports no match total; next_cursor means more follow. Get exact filter values from hfhub_lookup_vocabulary with repo_type dataset, and open one dataset with hfhub_get_repo. To find benchmarks that have a leaderboard, pass benchmark:official in tags; hfhub_get_repo reads the leaderboard.",
+        "Search public datasets on the Hugging Face Hub by task, language, license, row-count bucket, modality, file format, author, paper, or gating, and rank them by downloads, likes, trend, date, or size in bytes. Filters combine with AND. The query matches words in repository IDs, not descriptions. Each row gives the dataset's description excerpt, tasks, declared licenses, row-count bucket, size in bytes, formats, languages, gating, and downloads. A row shows the first 10 languages; for the rest, call hfhub_get_repo with full_lists. The Hub reports no match total; next_cursor can lead to an empty page. Get exact filter values from hfhub_lookup_vocabulary with repo_type dataset, and open one dataset with hfhub_get_repo. To find benchmarks that have a leaderboard, pass benchmark:official in tags; hfhub_get_repo reads the leaderboard.",
       annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     });
   });
@@ -731,6 +735,50 @@ describe('limit', () => {
 });
 
 describe('notice', () => {
+  it.each(['HuggingFaceFW/fineweb', 'hf.co/datasets/a/b'])(
+    'refuses malformed author %j before any request',
+    async (author) => {
+      expectFailure(
+        await failTool(searchDatasets, { author, format: 'csv' }),
+        refused('invalid_author'),
+      );
+      expect(hub.requests()).toEqual([]);
+      expect(hub.tagListRequests()).toEqual([]);
+    },
+  );
+
+  it.each([
+    ['task', 'task_categories:'],
+    ['language', 'language:'],
+    ['license', 'license:'],
+    ['modality', '“ modality: ”'],
+    ['format', 'format:'],
+    ['format', 'format:""'],
+  ])('refuses an empty %s filter', async (kind, value) => {
+    hub.answerTagLists('dataset', { ...tagLists, format: 404 });
+    expectFailure(await failTool(searchDatasets, { [kind]: value }), {
+      ...refused('invalid_filter'),
+      recovery: `Pass a value for ${kind} or omit it. Check hfhub_lookup_vocabulary (repo_type: dataset, kind: ${kind}) for values.`,
+    });
+    expect(hub.requests()).toEqual([]);
+  });
+
+  it('binds the cursor to the normalized profile and query', async () => {
+    hub.answer(PATH, json([{ id: 'a/b' }], { nextCursor: HUB_TOKEN }), json([]));
+    const first = await callList(searchDatasets, {
+      author: '“https://hf.co/A–b/?q=1#x”',
+      query: '“fíne–web”',
+    });
+    expect(first.data.appliedFilters).toEqual(['query=fine-web', 'author=A-b']);
+    expect(filtersOf(hub.requests()[0])).toEqual(['author=A-b', 'search=fine-web']);
+    const second = await callList(searchDatasets, {
+      author: 'A-b/',
+      query: 'fi\u0301ne-web',
+      cursor: first.data.next_cursor,
+    });
+    expect(second.data.notice).toBe('This page is empty: the previous page was the last.');
+  });
+
   it.each([
     [
       { task: 'classification' },
@@ -753,10 +801,6 @@ describe('notice', () => {
       'No datasets matched. "xlsx" is not in the Hub\'s format list. Look it up with hfhub_lookup_vocabulary (repo_type: dataset, kind: format).',
     ],
     [
-      { author: 'Salesforce/' },
-      'No datasets matched. author must match the namespace exactly, including case.',
-    ],
-    [
       { query: 'questions about physics' },
       'No datasets matched. query matches words in repository IDs, not card text; try fewer words.',
     ],
@@ -767,6 +811,15 @@ describe('notice', () => {
     [{ size_category: 'n>1T' }, 'No datasets matched.'],
   ])('explains why %j matched nothing', async (args, notice) => {
     expect((await matchNothing(args)).notice).toBe(notice);
+  });
+
+  it('checks the account after removing a trailing slash', async () => {
+    hub.answer('/api/organizations/Salesforce/overview', json({ name: 'Salesforce' }));
+    const data = await matchNothing({ author: 'Salesforce/' });
+    expect(data.notice).toBe(
+      'No datasets matched. author is spelled correctly: the Hub has an account named Salesforce.',
+    );
+    expect(data.appliedFilters).toEqual(['author=Salesforce']);
   });
 
   it('names the account that differs from author in case, and keeps the filter as it was sent', async () => {
@@ -867,6 +920,7 @@ describe('failures', () => {
     { query: '...' },
     { query: '""' },
     { query: '_', author: 'Salesforce', language: 'en' },
+    { query: '\u0301', language: 'ja' },
     { query: '???', cursor: 'garbage', arxiv_id: 'wikitext' },
   ])('gives invalid_query for %j, without a request', async (args) => {
     expectFailure(await failTool(searchDatasets, args), refused('invalid_query'));

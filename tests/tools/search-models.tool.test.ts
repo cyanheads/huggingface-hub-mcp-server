@@ -37,6 +37,10 @@ const strict = await hub.load(importTool, { clampLimits: false });
 
 /** Recovery texts, word for word from docs/design.md. */
 const RECOVERY = {
+  invalid_author:
+    'Pass the namespace before the slash as author, or the whole repository ID as query.',
+  invalid_filter:
+    'Pass a value after the prefix or omit the filter. Check hfhub_lookup_vocabulary for values.',
   invalid_repo_id:
     'Pass base_model as hfhub_search_models returns repo_id, and trained_on_dataset as hfhub_search_datasets returns it.',
   invalid_query:
@@ -64,7 +68,7 @@ const refused = (reason: keyof typeof RECOVERY) => ({
 /** The label of each output field but the ID, which is the row's heading. */
 const LABELS = {
   task: 'Task',
-  library: 'Library',
+  library: 'Primary library',
   licenses: 'License',
   gated: 'Gated',
   parameter_count: 'Parameters',
@@ -124,7 +128,7 @@ describe('definition', () => {
       name: 'hfhub_search_models',
       title: 'Search Hub models',
       description:
-        "Search public models on the Hugging Face Hub by task, library, language, license, author, base model, training dataset, paper, parameter count, gating, or the hosted API that serves them, and rank them by downloads, likes, trend, or date. Filters combine with AND. The query matches words in repository IDs, not model card text. Each row gives the model's task, library, declared license, gating, parameter count, base model, live inference providers, downloads, and likes. The Hub reports no match total; next_cursor means more follow. Get exact task, library, license, and language values from hfhub_lookup_vocabulary, and open one model with hfhub_get_repo, which also says when the author names a newer version.",
+        "Search public models on the Hugging Face Hub by task, library tag, language, license, author, base model, training dataset, paper, parameter count, gating, or the hosted API that serves them, and rank them by downloads, likes, trend, or date. Filters combine with AND. The query matches words in repository IDs, not model card text. Each row gives the model's task, primary library, declared license, gating, parameter count, base model, live inference providers, downloads, and likes. The Hub reports no match total; next_cursor can lead to an empty page. Get exact task, library, license, and language values from hfhub_lookup_vocabulary, and open one model with hfhub_get_repo, which also says when the author names a newer version.",
       annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     });
   });
@@ -810,7 +814,7 @@ describe('rows', () => {
       prose: [],
       fields: {
         Task: 'automatic-speech-recognition',
-        Library: 'transformers',
+        'Primary library': 'transformers',
         License: 'mit',
         Gated: 'no',
         Parameters: '808878080',
@@ -835,7 +839,7 @@ describe('rows', () => {
         '**Models on this page:** 1',
         '',
         '### example-org/document-models',
-        '**Library:** transformers | **License:** cdla-permissive-2.0, apache-2.0 | **Gated:** no',
+        '**Primary library:** transformers | **License:** cdla-permissive-2.0, apache-2.0 | **Gated:** no',
         '**Live providers:** none',
         '**Downloads (30 days):** 1856602 | **Downloads (all time):** 30791875 | **Likes:** 229 | **Trending score:** 2 | **Created:** 2024-07-02T12:26:11.000Z | **Modified:** 2025-12-03T10:16:37.000Z',
       ].join('\n'),
@@ -1125,6 +1129,97 @@ describe('limit', () => {
 
 describe('notice', () => {
   it.each([
+    'Open--AI',
+    'api/x',
+    'openai/whisper',
+    'hf.co',
+    'www.hf.co',
+    'www.huggingface.co/',
+    '“openai/”/',
+    'huggingface.co/',
+    'https://hf.co/?abc',
+    '/',
+    '//',
+    'hf.co//org',
+    'org//',
+    'hf.co/a//',
+    'hf.co/models',
+    'hf.co/api',
+    'hf.co/spaces',
+    'https://huggingface.co/datasets?x',
+    'https://other.example/a',
+    'hf.co/a/../b',
+    'hf.co/a/b',
+    '@a',
+    'a..b',
+    'two words',
+  ])('refuses malformed author %j before any request', async (author) => {
+    expectFailure(
+      await failTool(searchModels, { author, task: 'text', base_model: 'a/b' }),
+      refused('invalid_author'),
+    );
+    expect(hub.requests()).toEqual([]);
+    expect(hub.tagListRequests()).toEqual([]);
+  });
+
+  it.each([
+    ['task', 'pipeline_tag:'],
+    ['library', '“library:”'],
+    ['library', 'library: “ ”'],
+    ['library', '“library: “””'],
+    ['language', 'LANGUAGE: '],
+    ['license', '“license: ”'],
+  ])('refuses an empty %s filter', async (kind, value) => {
+    hub.answerTagLists('model', { ...tagLists, license: 404 });
+    expectFailure(await failTool(searchModels, { [kind]: value }), {
+      ...refused('invalid_filter'),
+      recovery: `Pass a value for ${kind} or omit it. Check hfhub_lookup_vocabulary (repo_type: model, kind: ${kind}) for values.`,
+    });
+    expect(hub.requests()).toEqual([]);
+  });
+
+  it('binds the cursor to the normalized profile and query', async () => {
+    hub.answer(PATH, json([{ id: 'a/b' }], { nextCursor: HUB_TOKEN }), json([]));
+    const first = await callList(searchModels, {
+      author: '“https://hf.co/A–b/?q=1#x”',
+      query: '“fíne–web”',
+    });
+    expect(first.data.appliedFilters).toEqual(['query=fíne-web', 'author=A-b']);
+    expect(filtersOf(hub.requests()[0])).toEqual(['author=A-b', 'search=fíne-web']);
+    const second = await callList(searchModels, {
+      author: 'A-b/',
+      query: 'fíne-web',
+      cursor: first.data.next_cursor,
+    });
+    expect(second.data.notice).toBe('This page is empty: the previous page was the last.');
+  });
+
+  it('keeps punctuation after removing the prefix and quotes', async () => {
+    const { data, sent } = await searchFor({ library: 'library:“–”' });
+    expect(sent).toEqual(['filter=-']);
+    expect(data.appliedFilters).toEqual(['library=-']);
+  });
+
+  it('keeps model accents, punctuation tags and a primary library different from its tag', async () => {
+    hub.answerTagLists('model', tagLists);
+    hub.answer(PATH, json([{ id: 'a/b', library_name: 'sentence-transformers' }]));
+    const { data, content } = await callList(searchModels, {
+      query: 'Whísper',
+      library: 'transformers',
+      tags: ['language:', '-'],
+    });
+    expect(data.appliedFilters).toEqual([
+      'query=Whísper',
+      'library=transformers',
+      'tags=language:',
+      'tags=-',
+    ]);
+    expect(data.models[0]?.library).toBe('sentence-transformers');
+    expect(content.rows[0]?.fields['Primary library']).toBe('sentence-transformers');
+    expect(data.notice).toBeUndefined();
+  });
+
+  it.each([
     [
       { task: 'text' },
       'No models matched. "text" is not in the Hub\'s task list, which has text-classification, text-generation, text-to-speech. Look it up with hfhub_lookup_vocabulary (repo_type: model, kind: task).',
@@ -1140,10 +1235,6 @@ describe('notice', () => {
     [
       { language: 'Klingon' },
       'No models matched. "Klingon" is not in the Hub\'s language list. Look it up with hfhub_lookup_vocabulary (repo_type: model, kind: language).',
-    ],
-    [
-      { author: 'Open--AI' },
-      'No models matched. author must match the namespace exactly, including case.',
     ],
     [
       { query: 'speech to text' },
@@ -1163,6 +1254,11 @@ describe('notice', () => {
   });
 
   it.each<[Record<string, unknown>, Record<string, Answer>, string]>([
+    [
+      { author: 'OpenAI' },
+      { '/api/organizations/OpenAI/overview': new Response('', { status: 403 }) },
+      'author must match the namespace exactly, including case.',
+    ],
     [
       { author: 'qwen' },
       { '/api/organizations/qwen/overview': json({ name: 'Qwen' }) },

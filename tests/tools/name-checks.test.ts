@@ -130,16 +130,11 @@ describe('checkNames', () => {
     expect(hub.requests()).toEqual([]);
   });
 
-  it.each(['a/b', 'Qwen/', 'two words', '..', '.', 'a--b', '@qwen', '%2e%2e', 'x'.repeat(97)])(
-    'does not send the author %j, which names no account, and still checks the rest',
-    async (author) => {
-      hub.answer(MODEL, json({ id: 'a/b' }));
-      const checks = await checkNames({ author, uses_model: 'a/b' }, EMPTY, ctx);
-      expect(checks.author).toBeUndefined();
-      expect(checks.uses_model?.status).toBe('exact');
-      expect(paths()).toEqual([MODEL]);
-    },
-  );
+  it('checks a namespace ending in .git like any other account', async () => {
+    hub.answer('/api/organizations/a.git/overview', json({ name: 'A.git' }));
+    const result = await checkNames({ author: 'a.git' }, EMPTY, ctx);
+    expect(result.author).toEqual({ status: 'other', sent: 'a.git', current: 'A.git' });
+  });
 
   it.each([...FAILURES, ['refuses it for the quota', () => quotaSpent(118), false] as const])(
     'leaves a name unchecked when the Hub %s, and keeps what it said of the others',
