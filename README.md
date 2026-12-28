@@ -7,7 +7,7 @@
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/Version-0.1.3-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/huggingface-hub-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.5.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/huggingface-hub-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/huggingface-hub-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4-blueviolet.svg?style=flat-square)](https://bun.sh/)
+[![Version](https://img.shields.io/badge/Version-0.1.3-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/huggingface-hub-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.6.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/huggingface-hub-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/huggingface-hub-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.5.0-blueviolet.svg?style=flat-square)](https://bun.sh/)
 
 </div>
 
@@ -37,7 +37,7 @@ Look up any public model, dataset, or Space on the Hugging Face Hub. Trace a mod
 |:---|:---|
 | `hfhub_search_models` | Find models by task, language, license, size, base model, training data, paper, or the hosted API that serves them |
 | `hfhub_search_datasets` | Find datasets by task, language, license, row count, kind of data, file format, or paper |
-| `hfhub_search_spaces` | Find Spaces (hosted demo apps) by SDK, author, tag, or the model or dataset they use |
+| `hfhub_search_spaces` | Find Spaces (hosted demo apps) by author, SDK tag, other tags, or the model or dataset they use |
 | `hfhub_get_repo` | Get a repository's license, size, base models, downloads, and current commit, with its security scan, benchmark scores, or a dataset's structure on request |
 | `hfhub_read_card` | Read a model card or other README, whole or by section |
 | `hfhub_read_file` | Read a license, config, or source file at any branch, tag, or commit |
@@ -53,13 +53,16 @@ Several tools share these inputs and limits:
 
 - `repo_type` (`model`, `dataset`, or `space`) and `repo_id` name a repository. The ID is `namespace/name` or its huggingface.co address, and a former ID resolves to the current one
 - `revision` is a branch, tag, or commit hash, `main` by default. Record, card, and file reads return a `commit`; pass it as `revision` to stay on that version
-- In a search, `query` matches words in repository IDs, not card text, and a result matches every filter you send. A `query` without a letter or digit fails with `invalid_query`
-- `limit` sets the rows per page. Send `next_cursor` back as `cursor`, with the same arguments, for the next page
+- `query` matches words in repository IDs and skips card text. A query without a letter or digit gives `invalid_query`. Dataset and Space searches ignore Latin accents. Filters combine with AND
+- `author` takes a case-sensitive namespace or a Hub profile address. A repository ID belongs in `query`. A malformed author gives `invalid_author`, and an empty filter such as `license:` gives `invalid_filter`
+- `limit` sets the rows per page. Send `next_cursor` back as `cursor` with the same arguments. A full search page can lead to an empty final page
+- On refs and vocabularies, `name_contains` accepts punctuation. A filter that leaves nothing after removing accents and spaces gives `invalid_name_filter`
 - Private repositories are never returned. A gated one gives its record, README, and file list, but its other files, branches, and tags fail with `repo_gated`
 
 ### `hfhub_search_models` <sub>tool</sub>
 
 - Filters: `author`, `task`, `library`, `language`, `license`, `trained_on_dataset`, `arxiv_id`, `min_parameters`, `max_parameters`, `gated`, and up to 10 `tags`
+- `library` matches a library tag. A model can have several, while the row reports its primary library
 - `base_model` finds the models derived from one, and `base_model_relation` keeps one kind: `adapter`, `drafter`, `finetune`, `merge`, or `quantized`
 - `inference_provider` keeps models that a hosted API serves now: a name such as `deepinfra`, several joined by commas, or `all`. Rows name them in `live_providers`
 - `sort` is `downloads` (default), `likes`, `trending`, `created`, or `modified`; `limit` is 25 by default, at most 1,000
@@ -83,27 +86,32 @@ Several tools share these inputs and limits:
 
 - Filters: `author`, `sdk` (`gradio`, `docker`, `static`, `streamlit`), `uses_model`, `uses_dataset`, and up to 10 `tags`. The tag `mcp-server` finds Spaces that expose an MCP server
 - `sort` is `likes` (default), `trending`, `created`, or `modified`; `limit` is 25 by default, at most 1,000
-- Rows carry the title, SDK, running state, license, the first 10 linked models and datasets, and likes. The Hub has no license filter for Spaces
+- Rows carry the title, configured SDK, running state, license, the first 10 linked models and datasets, and likes. The SDK tag can differ from the configured SDK. Check each row when choosing a Space to copy. The Hub has no license filter for Spaces
 - The Hub links at most the first 200 models and 200 datasets of a Space's card, so `uses_model` and `uses_dataset` miss a repository listed after them
 
 ---
 
 ### `hfhub_get_repo` <sub>tool</sub>
 
-- Every record has the declared license, current `commit`, papers, tags, and likes; models and datasets add gating and downloads
+- Every record has the declared license, main branch `commit`, papers, tags, and likes; models and datasets add gating and downloads
+- The Hub's `stored_bytes_all_revisions` figure can omit regular Git files or exceed one revision's size. For one revision use `folder_bytes` from `hfhub_list_files` at the root
 - Models add parameter counts, `base_models`, training datasets, counts of derived models, `inference_providers`, and the `newer_version` an author names
 - Datasets add row-count bucket, size, and formats. Spaces add SDK version, entry file, running state, app URL, and hardware with its specifications, price per minute, sleep time, and replicas
+- To inspect the build a Space reports, pass `runtime_commit` as `revision` when available. The record's card metadata describes main
 - `dataset_structure: true` adds a dataset's configurations, splits, and row counts, and `config` the columns of one configuration with their types and class labels. Both come from the Hub's dataset viewer, which refuses gated datasets and counts only a part of the largest ones
+- Configurations can share rows. Quote a named configuration's count to avoid double-counting. Page through counted, failed, and pending configurations together by passing `dataset_structure.next_offset` as `config_offset` (`config_limit` defaults to 25)
 - Languages, linked models, and linked datasets show their first 50 values unless `full_lists` is true
 - A converted copy can declare a different license than its base model, so open the `base_models` too
 - `security_scan: true` lists the files that the Hub's malware and pickle scanners flagged. An empty list does not mean there are no pickle files
-- `evaluation_results: true` adds a model's benchmark scores or a benchmark dataset's leaderboard, 25 rows unless you raise `evaluation_limit`. `leaderboard_task` picks the leaderboard's task
+- `evaluation_results: true` adds a model's scores or a dataset's leaderboard. `leaderboard_task` selects a task. Pass the section's `next_offset` as `evaluation_offset` for the next page (`evaluation_limit` defaults to 25)
+- Offsets are positions in the latest list. Tied leaderboard scores can change order between reads. To compare across pages in one response, omit the offset, set `evaluation_limit` to the section's `total_count`, and check for a new `next_offset`
+- A model score's `benchmark_revision` is the dataset revision the submitter specified. Use it as `revision` with the score's `benchmark` as the dataset ID
 
 ---
 
 ### `hfhub_read_card` <sub>tool</sub>
 
-- A README of up to 24,000 bytes comes back whole. A longer one comes back as a numbered outline; call again with up to 100 of its numbers in `sections`. Section 0 is the metadata block
+- A README of up to 24,000 bytes comes back whole. A longer one comes back as a numbered outline. Pass any selection of its numbers in `sections` to get each section once in document order. Section 0 is the metadata block
 - Each section has an `offset`, from which `hfhub_read_file` can read a very long one in parts
 - `card_found: false` means the repository has no README
 
@@ -236,7 +244,7 @@ When on, the server sends a summary to `https://telemetry.cyanheads.com/v1/repor
 
 ### Local development
 
-Requires [Bun v1.4.4](https://bun.sh/) or higher (or Node.js v24+).
+Requires [Bun v1.5.0](https://bun.sh/) or higher (or Node.js v24+).
 
 - **Clone and install**:
 
