@@ -1,6 +1,6 @@
 # huggingface-hub-mcp-server - Directory Structure
 
-Generated on: 2027-01-02 05:50:40
+Generated on: 2027-01-02 07:39:33
 
 ```text
 huggingface-hub-mcp-server/
@@ -25,6 +25,7 @@ huggingface-hub-mcp-server/
 │   └── settings.json
 ├── changelog/
 │   ├── 0.1.x/
+│   ├── 0.2.x/
 │   └── template.md
 ├── docs/
 │   └── design.md
