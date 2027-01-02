@@ -1,5 +1,5 @@
 /**
- * @fileoverview Property tests of all nine tools: whatever a caller sends, whatever a repository's author wrote, and however the Hub fails, a call ends in a result both surfaces agree on or in an error the tool declares. Every seed is fixed, so a failure repeats.
+ * @fileoverview Property tests of all ten tools: whatever a caller sends, whatever a repository's author wrote, and however the Hub fails, a call ends in a result both surfaces agree on or in an error the tool declares. Every seed is fixed, so a failure repeats.
  * @module tests/fuzz/tools.fuzz.test
  */
 
@@ -16,6 +16,7 @@ import { listRefs } from '@/mcp-server/tools/definitions/list-refs.tool.js';
 import { lookupVocabulary } from '@/mcp-server/tools/definitions/lookup-vocabulary.tool.js';
 import { readCard } from '@/mcp-server/tools/definitions/read-card.tool.js';
 import { readFile } from '@/mcp-server/tools/definitions/read-file.tool.js';
+import { readRows } from '@/mcp-server/tools/definitions/read-rows.tool.js';
 import { searchDatasets } from '@/mcp-server/tools/definitions/search-datasets.tool.js';
 import { searchModels } from '@/mcp-server/tools/definitions/search-models.tool.js';
 import { searchSpaces } from '@/mcp-server/tools/definitions/search-spaces.tool.js';
@@ -35,6 +36,7 @@ const TOOLS: Record<ToolName, AnyToolDefinition> = {
   hfhub_get_repo: getRepo,
   hfhub_read_card: readCard,
   hfhub_read_file: readFile,
+  hfhub_read_rows: readRows,
   hfhub_list_files: listFiles,
   hfhub_list_refs: listRefs,
   hfhub_lookup_vocabulary: lookupVocabulary,
@@ -226,11 +228,13 @@ function variantsOf(value: unknown): fc.Arbitrary<unknown> {
       'dataset',
       'dataset_info',
       'failed',
+      'feature_idx',
       'features',
       'num_rows',
+      'num_rows_total',
       'partial',
     ],
-    ...['pending', 'split', 'splits'],
+    ...['pending', 'row', 'row_idx', 'rows', 'split', 'splits', 'truncated_cells'],
   ];
   return fc.record(
     Object.fromEntries(
@@ -349,6 +353,49 @@ describe('what repository authors write', () => {
         offset = part.data.next_offset;
       }
       expect(parts.join('')).toBe(text.replace(/\r\n?/g, '\n'));
+    });
+  });
+
+  it('reads the same on both surfaces of hfhub_read_rows, for hostile cell text and nested values', async () => {
+    const cellCase = fc.record({
+      colName: hostileText.map((text) => text || 'col'),
+      textCell: documentText,
+      nestedText: hostileText,
+      maxCellChars: fc.integer({ min: 1, max: 200 }),
+    });
+    await check(cellCase, 80, async ({ colName, maxCellChars, nestedText, textCell }) => {
+      overrideHub((asked) =>
+        asked.host === 'datasets-server.huggingface.co' && asked.pathname === '/rows'
+          ? Response.json({
+              features: [
+                { feature_idx: 0, name: colName, type: { dtype: 'string', _type: 'Value' } },
+                {
+                  feature_idx: 1,
+                  name: 'meta',
+                  type: { note: { dtype: 'string', _type: 'Value' } },
+                },
+              ],
+              rows: [
+                {
+                  row_idx: 0,
+                  row: { [colName]: textCell, meta: { note: nestedText, items: [nestedText] } },
+                  truncated_cells: [],
+                },
+              ],
+              num_rows_total: 1,
+              num_rows_per_page: 100,
+              partial: false,
+            })
+          : undefined,
+      );
+      const outcome = await run(readRows, {
+        ...EXAMPLE_CALLS.hfhub_read_rows,
+        max_cell_chars: maxCellChars,
+      });
+      expect(failureOf(readRows, outcome)).toBeUndefined();
+      const { rows } = outcome.structuredContent as { rows: { row: Record<string, unknown> }[] };
+      for (const text of stringsIn(rows[0]?.row)) expect(text).not.toContain('\r');
+      expectSameText(outcome);
     });
   });
 

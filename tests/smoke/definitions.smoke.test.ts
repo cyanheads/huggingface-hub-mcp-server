@@ -14,6 +14,7 @@ import { listRefs } from '@/mcp-server/tools/definitions/list-refs.tool.js';
 import { lookupVocabulary } from '@/mcp-server/tools/definitions/lookup-vocabulary.tool.js';
 import { readCard } from '@/mcp-server/tools/definitions/read-card.tool.js';
 import { readFile } from '@/mcp-server/tools/definitions/read-file.tool.js';
+import { readRows } from '@/mcp-server/tools/definitions/read-rows.tool.js';
 import { searchDatasets } from '@/mcp-server/tools/definitions/search-datasets.tool.js';
 import { searchModels } from '@/mcp-server/tools/definitions/search-models.tool.js';
 import { searchSpaces } from '@/mcp-server/tools/definitions/search-spaces.tool.js';
@@ -109,6 +110,22 @@ const TOOLS: Record<ToolName, Expected> = {
       next_offset: 10,
     },
     shown: [COMMIT, 'onnx/config.json', '{\n  "model'],
+  },
+  hfhub_read_rows: {
+    tool: readRows,
+    title: 'Read dataset rows',
+    data: {
+      repo_id: 'example-org/example-dataset',
+      config: 'cola',
+      split: 'train',
+      partial: false,
+      offset: 0,
+      total_count: 1_319,
+      next_offset: 2,
+      truncated: true,
+      columns: ['question', 'answer'],
+    },
+    shown: ['example-org/example-dataset', 'cola', 'train', '1319', '#### 18'],
   },
   hfhub_list_files: {
     tool: listFiles,

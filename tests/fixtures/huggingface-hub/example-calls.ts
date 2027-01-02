@@ -13,6 +13,12 @@ export const EXAMPLE_CALLS = {
   hfhub_get_repo: { ...REPO, security_scan: true, evaluation_results: true },
   hfhub_read_card: { ...REPO, sections: [1] },
   hfhub_read_file: { ...REPO, path: 'onnx/config.json', max_chars: 10 },
+  hfhub_read_rows: {
+    repo_id: 'example-org/example-dataset',
+    config: 'cola',
+    split: 'train',
+    limit: 2,
+  },
   hfhub_list_files: { ...REPO, path: 'unet', recursive: true },
   hfhub_list_refs: { ...REPO, name_contains: 'domains' },
   hfhub_lookup_vocabulary: { repo_type: 'dataset', kind: 'license', limit: 2 },
