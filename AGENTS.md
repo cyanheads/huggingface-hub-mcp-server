@@ -6,6 +6,11 @@
 **Engines:** Bun ≥1.5.0, Node ≥24.0.0
 **MCP SDK:** `@modelcontextprotocol/server` ^2.6.0
 **Zod:** ^4.6.7
+**Visibility:** public
+**GitHub Issues:** yes — run `gh issue list` before starting; file what you don't fix
+**Releases:** yes — version bump, dated changelog, annotated tag, GitHub Release
+**Gate:** `bun run devcheck`
+**Ships to:** npm, the MCP Registry, and GHCR, on release
 
 > **Read the framework docs first:** `node_modules/@cyanheads/mcp-ts-core/CLAUDE.md` contains the full API reference — builders, Context, error codes, exports, patterns. This file covers server-specific conventions only.
 
@@ -44,7 +49,7 @@ Tailor suggestions to what's actually missing or stale — don't recite the full
 
 ## Patterns
 
-The server is nine read-only tools over one service. It defines no resources or prompts.
+The server is ten read-only tools over one service. It defines no resources or prompts.
 
 ### Tool
 
@@ -102,7 +107,7 @@ The tool modules read it while they load (`countLimit`), so a malformed value st
 
 ### Hub access
 
-Every request goes through `src/services/huggingface-hub/http.ts`, which paces and retries; `http-failures.ts` classifies what failed. It reads two hosts: `huggingface.co`, and `datasets-server.huggingface.co` (the Hub's dataset viewer), which has a pacer of its own and never receives the token. `HF_TOKEN` is sent only on search and repository-record requests, and only after `hub-token.ts` confirms it has no permissions (plus the `whoami-v2` check itself). Private repositories are never returned.
+Every request goes through `src/services/huggingface-hub/http.ts`, which paces and retries; `http-failures.ts` classifies what failed. It reads two hosts: `huggingface.co`, and `datasets-server.huggingface.co` (the Hub's dataset viewer), which has pacers of its own and never receives the token (keyless `/resolve/` file reads can also follow redirects to signed `*.hf.co` storage hosts). `HF_TOKEN` is sent only on search and repository-record requests, and only after `hub-token.ts` confirms it has no permissions (plus the `whoami-v2` check itself). Private repositories are never returned.
 
 ---
 
@@ -187,11 +192,11 @@ src/
       schemas.ts, types.ts              # Upstream schemas, domain types
   mcp-server/
     tools/
-      definitions/[tool-name].tool.ts   # The nine tools
+      definitions/[tool-name].tool.ts   # The ten tools
       evaluation.ts                     # Benchmark scores on request
       dataset-structure.ts              # Configurations, row counts, and columns on request
       space-hardware.ts                 # What a Space's hardware offers and costs
-      long-lists.ts                     # Languages and links shown in part
+      long-lists.ts                     # Languages, links, columns, and class labels shown in part
       name-checks.ts, optional-read.ts  # Name lookups, reads that may fail
       *.ts                              # Shared inputs, cursors, limits, notices, rendering
 skills/huggingface-hub-guide/           # Skill published to installing agents

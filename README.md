@@ -1,7 +1,7 @@
 <div align="center">
   <h1>@cyanheads/huggingface-hub-mcp-server</h1>
-  <p><b>Search Hugging Face models, datasets, and Spaces; check licenses and model lineage; read repository metadata, cards, and files via MCP. STDIO or Streamable HTTP.</b>
-  <div>9 Tools</div>
+  <p><b>Search Hugging Face models, datasets, and Spaces; check licenses and model lineage; read repository metadata, cards, files, and dataset rows via MCP. STDIO or Streamable HTTP.</b>
+  <div>10 Tools</div>
   </p>
 </div>
 
@@ -40,7 +40,8 @@ Look up any public model, dataset, or Space on the Hugging Face Hub. Trace a mod
 | `hfhub_search_spaces` | Find Spaces (hosted demo apps) by author, SDK tag, other tags, or the model or dataset they use |
 | `hfhub_get_repo` | Get a repository's license, size, base models, downloads, and current commit, with its security scan, benchmark scores, or a dataset's structure on request |
 | `hfhub_read_card` | Read a model card or other README, whole or by section |
-| `hfhub_read_file` | Read a license, config, or source file at any branch, tag, or commit |
+| `hfhub_read_file` | Read a license, config, source, or LFS text file at any branch, tag, or commit |
+| `hfhub_read_rows` | Read, full-text search, or filter rows of a public dataset through the Hub's dataset viewer |
 | `hfhub_list_files` | List files with their sizes and hashes at any branch, tag, or commit |
 | `hfhub_list_refs` | List branches, tags, and copies the Hub converted, such as Parquet versions of datasets |
 | `hfhub_lookup_vocabulary` | Look up the exact task, library, license, and language values that the searches take |
@@ -57,7 +58,7 @@ Several tools share these inputs and limits:
 - `author` takes a case-sensitive namespace or a Hub profile address. A repository ID belongs in `query`. A malformed author gives `invalid_author`, and an empty filter such as `license:` gives `invalid_filter`
 - `limit` sets the rows per page. Send `next_cursor` back as `cursor` with the same arguments. A full search page can lead to an empty final page
 - On refs and vocabularies, `name_contains` accepts punctuation. A filter that leaves nothing after removing accents and spaces gives `invalid_name_filter`
-- Private repositories are never returned. A gated one gives its record, README, and file list, but its other files, branches, and tags fail with `repo_gated`
+- Private repositories are never returned. A gated one gives its record, README, and file list, but its other files, dataset rows, branches, and tags fail with `repo_gated`
 
 ### `hfhub_search_models` <sub>tool</sub>
 
@@ -96,11 +97,11 @@ Several tools share these inputs and limits:
 - Every record has the declared license, main branch `commit`, papers, tags, and likes; models and datasets add gating and downloads
 - The Hub's `stored_bytes_all_revisions` figure can omit regular Git files or exceed one revision's size. For one revision use `folder_bytes` from `hfhub_list_files` at the root
 - Models add parameter counts, `base_models`, training datasets, counts of derived models, `inference_providers`, and the `newer_version` an author names
-- Datasets add row-count bucket, size, and formats. Spaces add SDK version, entry file, running state, app URL, and hardware with its specifications, price per minute, sleep time, and replicas
+- Datasets add row-count bucket, size, and formats. Spaces add SDK version, entry file, running state, runtime error (`runtime_error`), mounted `volumes`, app URL, and hardware with its specifications, price per minute, sleep time, and replicas
 - To inspect the build a Space reports, pass `runtime_commit` as `revision` when available. The record's card metadata describes main
 - `dataset_structure: true` adds a dataset's configurations, splits, and row counts, and `config` the columns of one configuration with their types and class labels. Both come from the Hub's dataset viewer, which refuses gated datasets and counts only a part of the largest ones
-- Configurations can share rows. Quote a named configuration's count to avoid double-counting. Page through counted, failed, and pending configurations together by passing `dataset_structure.next_offset` as `config_offset` (`config_limit` defaults to 25)
-- Languages, linked models, and linked datasets show their first 50 values unless `full_lists` is true
+- Configurations can share rows, so aggregate `row_count` and `estimated_row_count` can double-count them. Quote a named configuration's count to avoid double-counting. Page through counted, failed, and pending configurations together by passing `dataset_structure.next_offset` as `config_offset` (`config_limit` defaults to 25)
+- Languages, linked models, linked datasets, configuration `columns`, `class_labels`, and class label `names` show their first 50 values unless `full_lists` is true
 - A converted copy can declare a different license than its base model, so open the `base_models` too
 - `security_scan: true` lists the files that the Hub's malware and pickle scanners flagged. An empty list does not mean there are no pickle files
 - `evaluation_results: true` adds a model's scores or a dataset's leaderboard. `leaderboard_task` selects a task. Pass the section's `next_offset` as `evaluation_offset` for the next page (`evaluation_limit` defaults to 25)
@@ -120,7 +121,16 @@ Several tools share these inputs and limits:
 ### `hfhub_read_file` <sub>tool</sub>
 
 - Takes a `path`, an `offset`, and `max_chars` (default 24,000, no upper limit). `next_offset` is present while text remains
-- Reads text files of up to 16 MiB. Binary files and files in Git LFS, such as most weights, fail with `not_text`
+- Reads UTF-8 text files up to 16 MiB, including text files stored in Git LFS (resolved via `/resolve/`). Binary files fail with `not_text`, LFS files over 16 MiB fail with `file_too_large` without downloading, and streamed responses past 16 MiB fail as `ServiceUnavailable`
+
+---
+
+### `hfhub_read_rows` <sub>tool</sub>
+
+- Reads, full-text searches (`query`), or filters (`where`, such as `"category"='closed_qa'` or `"label"=1`) rows of a public dataset through the keyless dataset viewer. `query` and `where` cannot be combined (`conflicting_filters`), and gated datasets fail with `repo_gated`
+- Omit `config` or `split` when the dataset has only one; otherwise pass exact case-sensitive names from `hfhub_get_repo` with `dataset_structure: true`
+- `columns` keeps named columns; `offset` (default 0) and `limit` (default 5, maximum 100) page via `next_offset`; `max_cell_chars` (default 2,000, no upper limit) sizes long text or JSON cells while keeping signed image and audio `cached-assets` URLs whole (those URLs expire after about 1 hour)
+- Reports upstream viewer truncation in `truncated_cells` and local `max_cell_chars` cuts in `cut_cells` with `original_chars`. If a search or filter index is still loading (`viewer_index_loading`), calling without `query` or `where` browses rows immediately
 
 ---
 
@@ -155,7 +165,7 @@ Hugging Face-specific:
 - Read-only: it writes nothing to the Hub, runs no models, and downloads no weights
 - Filters take plain wording: `question answering` is read as `question-answering`, and `Japanese` as `ja`. A value the Hub does not list is searched as written
 - A search that finds nothing says when the Hub spells an author, model, or dataset differently, or has no public record of it
-- Searches and file lists are cached for 60 seconds, records, dataset structure, and files for 5 minutes, and vocabulary lists and Space hardware prices for 24 hours. A transient failure is retried once
+- Searches, dataset row pages, and file lists are cached for 60 seconds, records, dataset structure, and files for 5 minutes, and vocabulary lists and Space hardware prices for 24 hours. Transient failures are retried once; dataset viewer `/search` and `/filter` queries run a single 25-second attempt
 
 Agent-friendly output:
 
@@ -223,12 +233,13 @@ The server asks the Hub what the token can do on first use, and again every 10 m
 
 The Hub counts requests in 5-minute windows, per IP address or, with a token, per account. The server stays below those quotas with limits of its own, which all callers of one process share:
 
-| Requests | Per 30 seconds | Per 5 minutes |
-|:---|:---|:---|
-| API, sent without a token | 60 | 480 |
-| API, with an accepted token (searches and records) | 120 | 960 |
-| Cards and files | 300 | 2,900 |
-| Dataset viewer (`dataset_structure` and `config`) | 60 | 480 |
+| Requests | Per 30 seconds | Per 5 minutes | Max concurrent |
+|:---|:---|:---|:---|
+| API, sent without a token | 60 | 480 | 4 |
+| API, with an accepted token (searches and records) | 120 | 960 | 4 |
+| Cards and files | 300 | 2,900 | 4 |
+| Dataset viewer (`dataset_structure`, `config`, and `hfhub_read_rows` `/rows`) | 60 | 480 | 4 |
+| Dataset viewer queries (`dataset-viewer-query`: `hfhub_read_rows` `/search` and `/filter`, single 25 s attempt) | 60 | 480 | 2 |
 
 The dataset viewer is a separate host, `datasets-server.huggingface.co`, that publishes no quota. It never receives `HF_TOKEN`.
 

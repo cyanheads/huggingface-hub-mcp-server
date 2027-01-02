@@ -1,6 +1,6 @@
 # huggingface-hub-mcp-server - Directory Structure
 
-Generated on: 2026-12-28 13:29:07
+Generated on: 2027-01-02 05:50:40
 
 ```text
 huggingface-hub-mcp-server/
@@ -149,6 +149,7 @@ huggingface-hub-mcp-server/
 │   │       │   ├── lookup-vocabulary.tool.ts
 │   │       │   ├── read-card.tool.ts
 │   │       │   ├── read-file.tool.ts
+│   │       │   ├── read-rows.tool.ts
 │   │       │   ├── search-datasets.tool.ts
 │   │       │   ├── search-models.tool.ts
 │   │       │   └── search-spaces.tool.ts
@@ -256,6 +257,7 @@ huggingface-hub-mcp-server/
 │       ├── optional-read.test.ts
 │       ├── read-card.tool.test.ts
 │       ├── read-file.tool.test.ts
+│       ├── read-rows.tool.test.ts
 │       ├── render.test.ts
 │       ├── schema-helpers.test.ts
 │       ├── search-datasets.tool.test.ts

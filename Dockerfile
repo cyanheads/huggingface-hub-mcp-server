@@ -158,7 +158,7 @@ ARG APP_VERSION
 ARG BUILD_DATE
 ARG VCS_REF
 LABEL org.opencontainers.image.title="huggingface-hub-mcp-server"
-LABEL org.opencontainers.image.description="Search Hugging Face models, datasets, and Spaces; check licenses and model lineage; read repository metadata, cards, and files via MCP. STDIO or Streamable HTTP."
+LABEL org.opencontainers.image.description="Search Hugging Face models, datasets, and Spaces; check licenses and model lineage; read repository metadata, cards, files, and dataset rows via MCP. STDIO or Streamable HTTP."
 LABEL org.opencontainers.image.licenses="Apache-2.0"
 LABEL org.opencontainers.image.source="https://github.com/cyanheads/huggingface-hub-mcp-server"
 LABEL org.opencontainers.image.url="https://github.com/cyanheads/huggingface-hub-mcp-server"

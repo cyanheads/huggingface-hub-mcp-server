@@ -2,7 +2,7 @@
   "name": "@cyanheads/huggingface-hub-mcp-server",
   "version": "0.1.4",
   "mcpName": "io.github.cyanheads/huggingface-hub-mcp-server",
-  "description": "Search Hugging Face models, datasets, and Spaces; check licenses and model lineage; read repository metadata, cards, and files via MCP. STDIO or Streamable HTTP.",
+  "description": "Search Hugging Face models, datasets, and Spaces; check licenses and model lineage; read repository metadata, cards, files, and dataset rows via MCP. STDIO or Streamable HTTP.",
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -105,8 +105,8 @@
     "@vitest/coverage-istanbul": "^5.1.2",
     "depcheck": "^1.4.7",
     "fast-check": "^5.0.1",
-    "ignore": "^7.0.18",
-    "tsc-alias": "^1.9.12",
+    "ignore": "^7.0.19",
+    "tsc-alias": "^1.9.13",
     "typescript": "^7.1.2",
     "vitest": "^5.1.2"
   }
