@@ -89,7 +89,7 @@ export const searchSpaces = tool(TOOL, {
               .string()
               .optional()
               .describe(
-                'Running state as the Hub reports it, such as RUNNING, SLEEPING, PAUSED, or RUNTIME_ERROR.',
+                'Running state as the Hub reports it, such as RUNNING, SLEEPING, PAUSED, or RUNTIME_ERROR. Read runtime_error on hfhub_get_repo for why a Space failed or paused.',
               ),
             models: z
               .array(z.string())

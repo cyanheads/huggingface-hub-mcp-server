@@ -136,6 +136,25 @@ describe('checkNames', () => {
     expect(result.author).toEqual({ status: 'other', sent: 'a.git', current: 'A.git' });
   });
 
+  it('passes parsed account repository counts through without extra requests', async () => {
+    hub.answer(
+      '/api/organizations/OldOrg/overview',
+      json({ name: 'OldOrg', numModels: 0, numDatasets: 0, numSpaces: 1 }),
+    );
+    expect((await checkNames({ author: 'OldOrg' }, EMPTY, ctx)).author).toEqual({
+      status: 'exact',
+      sent: 'OldOrg',
+      counts: { model: 0, dataset: 0, space: 1 },
+    });
+    expect((await checkNames({ author: 'oldorg' }, EMPTY, ctx)).author).toEqual({
+      status: 'other',
+      sent: 'oldorg',
+      current: 'OldOrg',
+      counts: { model: 0, dataset: 0, space: 1 },
+    });
+    expect(hub.requests()).toHaveLength(1);
+  });
+
   it.each([...FAILURES, ['refuses it for the quota', () => quotaSpent(118), false] as const])(
     'leaves a name unchecked when the Hub %s, and keeps what it said of the others',
     async (_case, answer, isRetried) => {

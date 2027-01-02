@@ -8,6 +8,7 @@ import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import {
   HUB_LINK_CAP,
   type NameCheck,
+  type RepoType,
   type ResolvedFilter,
   type SearchPage,
   type SpaceRow,
@@ -102,6 +103,10 @@ function languageCodeFragment(filter: ResolvedFilter): string | undefined {
 /** Says that a value is not listed and where to look it up: it may be why nothing matched, or why the rows are few. */
 function unlistedFragment(filter: ResolvedFilter, hasRows: boolean): string | undefined {
   if (filter.status !== 'unlisted') return;
+  if (!hasRows && filter.allValues && filter.allValues.length > 0) {
+    const values = filter.allValues.map(escapeMarkdownInline).join(', ');
+    return `"${escapeMarkdownInline(filter.value)}" is not in the Hub's ${filter.kind} list, which has ${values}.`;
+  }
   const similar = filter.suggestions.map(escapeMarkdownInline).join(', ');
   const rows = hasRows ? ', so these rows are only repositories tagged with exactly that text' : '';
   return `"${escapeMarkdownInline(filter.value)}" is not in the Hub's ${filter.kind} list${similar && `, which has ${similar}`}${rows}. Look it up with ${lookupOf(filter)}.`;
@@ -169,11 +174,30 @@ export type NameChecks = { [Input in NameInput]?: NameCheck | undefined };
 const isWrongName = (check: NameCheck | undefined): boolean =>
   check?.status === 'other' || check?.status === 'missing';
 
+const NOUN_REPO_TYPE: Readonly<Record<SearchOutcome['noun'], RepoType>> = {
+  models: 'model',
+  datasets: 'dataset',
+  Spaces: 'space',
+};
+
+const hasNoPublicRepos = (
+  check: Extract<NameCheck, { status: 'exact' | 'other' }>,
+  noun: SearchOutcome['noun'],
+): boolean => check.counts?.[NOUN_REPO_TYPE[noun]] === 0;
+
 /** Says that a name can be wrong as it was sent, and what to send. A `base_model` with another current ID was sent as that one, so {@link baseModelFragment} speaks of it. */
-function wrongNameFragment(input: NameInput, check: NameCheck | undefined): string | undefined {
+function wrongNameFragment(
+  input: NameInput,
+  check: NameCheck | undefined,
+  noun: SearchOutcome['noun'],
+): string | undefined {
   const kind = NAMED[input];
   if (check?.status === 'other' && input !== 'base_model') {
-    return `The Hub's current ${kind === 'account' ? 'name' : 'ID'} for this ${kind} is ${escapeMarkdownInline(check.current)}; search again with ${input} set to it.`;
+    const current = escapeMarkdownInline(check.current);
+    if (input === 'author' && hasNoPublicRepos(check, noun)) {
+      return `The Hub's current name for this account is ${current}, and it has no public ${noun}. If they moved, call hfhub_get_repo with an ID you know under the old name: it gives the current one.`;
+    }
+    return `The Hub's current ${kind === 'account' ? 'name' : 'ID'} for this ${kind} is ${current}; search again with ${input} set to it.`;
   }
   // Models derive from a disabled one, but the Hub gives no record of it.
   if (check?.status === 'missing' || (input === 'base_model' && check?.status === 'disabled')) {
@@ -203,10 +227,14 @@ function baseModelFragment(
 }
 
 /** Says what is known of an author that no check shows to be wrong. */
-function authorFragment(check: NameCheck | undefined): string {
-  return check?.status === 'exact'
-    ? `author is spelled correctly: the Hub has an account named ${escapeMarkdownInline(check.sent)}.`
-    : 'author must match the namespace exactly, including case.';
+function authorFragment(check: NameCheck | undefined, noun: SearchOutcome['noun']): string {
+  if (check?.status !== 'exact') {
+    return 'author must match the namespace exactly, including case.';
+  }
+  const name = escapeMarkdownInline(check.sent);
+  return hasNoPublicRepos(check, noun)
+    ? `The Hub has an account named ${name}, and it has no public ${noun}. If they moved, call hfhub_get_repo with an ID you know under the old name: it gives the current one.`
+    : `author is spelled correctly: the Hub has an account named ${name}.`;
 }
 
 /** Says which other spellings authors use for linked IDs that no check shows to be wrong. */
@@ -276,12 +304,12 @@ export function searchNotice({
   return joinNotices(
     ...always,
     `No ${noun} matched.`,
-    ...NAME_INPUTS.map((name) => wrongNameFragment(name, names[name])),
+    ...NAME_INPUTS.map((name) => wrongNameFragment(name, names[name], noun)),
     baseModelFragment(names, input.base_model_relation),
     ...resolved.map(languageCodeFragment),
     ...resolved.map((filter) => unlistedFragment(filter, false)),
     ...resolved.map(uncheckedFragment),
-    input.author !== undefined && !isWrongName(names.author) && authorFragment(names.author),
+    input.author !== undefined && !isWrongName(names.author) && authorFragment(names.author, noun),
     input.query !== undefined &&
       'query matches words in repository IDs, not card text; try fewer words.',
     ...otherSpellingFragments(names),

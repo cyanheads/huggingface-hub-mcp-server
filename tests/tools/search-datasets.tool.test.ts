@@ -794,11 +794,11 @@ describe('notice', () => {
     ],
     [
       { modality: 'modality:smell' },
-      'No datasets matched. "smell" is not in the Hub\'s modality list. Look it up with hfhub_lookup_vocabulary (repo_type: dataset, kind: modality).',
+      'No datasets matched. "smell" is not in the Hub\'s modality list, which has 3d, text, timeseries.',
     ],
     [
       { format: 'xlsx' },
-      'No datasets matched. "xlsx" is not in the Hub\'s format list. Look it up with hfhub_lookup_vocabulary (repo_type: dataset, kind: format).',
+      'No datasets matched. "xlsx" is not in the Hub\'s format list, which has json, parquet, agent-traces.',
     ],
     [
       { query: 'questions about physics' },
@@ -813,6 +813,72 @@ describe('notice', () => {
     expect((await matchNothing(args)).notice).toBe(notice);
   });
 
+  it('names every loaded modality and format value on empty searches without extra requests', async () => {
+    hub.answerTagLists('dataset', {
+      modality: [
+        { id: 'modality:3d', label: '3D', type: 'modality' },
+        { id: 'modality:audio', label: 'Audio', type: 'modality' },
+        { id: 'modality:document', label: 'Document', type: 'modality' },
+        { id: 'modality:geospatial', label: 'Geospatial', type: 'modality' },
+        { id: 'modality:image', label: 'Image', type: 'modality' },
+        { id: 'modality:tabular', label: 'Tabular', type: 'modality' },
+        { id: 'modality:text', label: 'Text', type: 'modality' },
+        { id: 'modality:timeseries', label: 'Time-series', type: 'modality' },
+        { id: 'modality:video', label: 'Video', type: 'modality' },
+      ],
+      format: [
+        { id: 'format:json', label: 'json', type: 'format' },
+        { id: 'format:csv', label: 'csv', type: 'format' },
+        { id: 'format:parquet', label: 'parquet', type: 'format' },
+        { id: 'format:optimized-parquet', label: 'optimized-parquet', type: 'format' },
+        { id: 'format:agent-traces', label: 'Traces', type: 'format' },
+        { id: 'format:imagefolder', label: 'imagefolder', type: 'format' },
+        { id: 'format:audiofolder', label: 'soundfolder', type: 'format' },
+        { id: 'format:webdataset', label: 'webdataset', type: 'format' },
+        { id: 'format:text', label: 'text', type: 'format' },
+        { id: 'format:arrow', label: 'arrow', type: 'format' },
+      ],
+    });
+    hub.answer(PATH, json([]), json([]), json([]), json(datasetsPage));
+    const modalities = await callList(searchDatasets, { modality: 'images' });
+    expect(modalities.data.notice).toBe(
+      'No datasets matched. "images" is not in the Hub\'s modality list, which has 3d, audio, document, geospatial, image, tabular, text, timeseries, video.',
+    );
+    const formats = await callList(searchDatasets, { format: 'JSONL' });
+    expect(formats.data.notice).toBe(
+      'No datasets matched. "JSONL" is not in the Hub\'s format list, which has json, csv, parquet, optimized-parquet, agent-traces, imagefolder, audiofolder, webdataset, text, arrow.',
+    );
+    const partial = await callList(searchDatasets, { format: 'parq' });
+    expect(partial.data.notice).toBe(
+      'No datasets matched. "parq" is not in the Hub\'s format list, which has json, csv, parquet, optimized-parquet, agent-traces, imagefolder, audiofolder, webdataset, text, arrow.',
+    );
+    const matched = await callList(searchDatasets, { format: 'lance' });
+    expect(matched.data.datasets).toHaveLength(4);
+    expect(matched.data).not.toHaveProperty('notice');
+    expect(hub.tagListRequests()).toEqual(['modality', 'format']);
+    expect(hub.requests()).toHaveLength(4);
+  });
+
+  it('falls back to suggestions and lookup when modality is empty or format exceeds 25 entries', async () => {
+    hub.answerTagLists('dataset', {
+      modality: [],
+      format: Array.from({ length: 26 }, (_, index) => ({
+        id: `format:fmt-${index}`,
+        label: `fmt-${index}`,
+        type: 'format',
+      })),
+    });
+    hub.answer(PATH, json([]), json([]));
+    const emptyList = await callList(searchDatasets, { modality: 'images' });
+    expect(emptyList.data.notice).toBe(
+      'No datasets matched. "images" is not in the Hub\'s modality list. Look it up with hfhub_lookup_vocabulary (repo_type: dataset, kind: modality).',
+    );
+    const largeList = await callList(searchDatasets, { format: 'fmt' });
+    expect(largeList.data.notice).toBe(
+      'No datasets matched. "fmt" is not in the Hub\'s format list, which has fmt-0, fmt-1, fmt-2. Look it up with hfhub_lookup_vocabulary (repo_type: dataset, kind: format).',
+    );
+  });
+
   it('checks the account after removing a trailing slash', async () => {
     hub.answer('/api/organizations/Salesforce/overview', json({ name: 'Salesforce' }));
     const data = await matchNothing({ author: 'Salesforce/' });
@@ -820,6 +886,20 @@ describe('notice', () => {
       'No datasets matched. author is spelled correctly: the Hub has an account named Salesforce.',
     );
     expect(data.appliedFilters).toEqual(['author=Salesforce']);
+  });
+
+  it('says when an author has no public datasets for exact and re-cased names', async () => {
+    hub.answer(
+      '/api/organizations/THUDM/overview',
+      json({ name: 'THUDM', numModels: 0, numDatasets: 0, numSpaces: 1 }),
+    );
+    expect((await matchNothing({ author: 'THUDM' })).notice).toBe(
+      'No datasets matched. The Hub has an account named THUDM, and it has no public datasets. If they moved, call hfhub_get_repo with an ID you know under the old name: it gives the current one.',
+    );
+    expect((await matchNothing({ author: 'thudm' })).notice).toBe(
+      "No datasets matched. The Hub's current name for this account is THUDM, and it has no public datasets. If they moved, call hfhub_get_repo with an ID you know under the old name: it gives the current one.",
+    );
+    expect(hub.requests().filter(({ pathname }) => pathname.includes('/overview'))).toHaveLength(1);
   });
 
   it('names the account that differs from author in case, and keeps the filter as it was sent', async () => {
@@ -899,7 +979,7 @@ describe('notice', () => {
         'Language "English" was read as en; eng is also in use.',
         'No datasets matched.',
         '"nap" is not in the Hub\'s task list. Look it up with hfhub_lookup_vocabulary (repo_type: dataset, kind: task).',
-        '"xlsx" is not in the Hub\'s format list. Look it up with hfhub_lookup_vocabulary (repo_type: dataset, kind: format).',
+        '"xlsx" is not in the Hub\'s format list, which has json, parquet, agent-traces.',
         'The Hub\'s modality list could not be loaded, so "smell" was sent unchecked.',
         'author must match the namespace exactly, including case.',
         'query matches words in repository IDs, not card text; try fewer words.',

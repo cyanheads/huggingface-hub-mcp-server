@@ -273,6 +273,50 @@ describe('searchNotice', () => {
     );
   });
 
+  it('names every loaded value for a small vocabulary without pointing to lookup', () => {
+    const modalities = [
+      '3d',
+      'audio',
+      'document',
+      'geospatial',
+      'image',
+      'tabular',
+      'text',
+      'timeseries',
+      'video',
+    ];
+    const resolved = [
+      filter({
+        kind: 'modality',
+        repoType: 'dataset',
+        status: 'unlisted',
+        value: 'images',
+        allValues: modalities,
+      }),
+    ];
+    expect(noticeOf({ noun: 'datasets', resolved })).toBe(
+      'No datasets matched. "images" is not in the Hub\'s modality list, which has 3d, audio, document, geospatial, image, tabular, text, timeseries, video.',
+    );
+    expect(noticeOf({ ...FILLED, noun: 'datasets', resolved })).toBeUndefined();
+  });
+
+  it('escapes caller and listed values when naming every value of a small vocabulary', () => {
+    const text = '`a` [b](c) | <d>';
+    const escaped = '\\`a\\` \\[b\\](c) \\| \\<d>';
+    const resolved = [
+      filter({
+        kind: 'format',
+        repoType: 'dataset',
+        status: 'unlisted',
+        value: text,
+        allValues: [text, 'parquet'],
+      }),
+    ];
+    expect(noticeOf({ noun: 'datasets', resolved })).toBe(
+      `No datasets matched. "${escaped}" is not in the Hub's format list, which has ${escaped}, parquet.`,
+    );
+  });
+
   it('names a value that could not be checked', () => {
     const resolved = [filter({ status: 'unchecked', kind: 'license', value: 'mitt' })];
     expect(noticeOf({ resolved })).toBe(
@@ -486,6 +530,96 @@ describe('searchNotice', () => {
           'No models matched.',
           `The Hub's current name for this account is ${escaped}; search again with author set to it.`,
           `The Hub has no public model "${escaped}", so check the spelling of uses_model, unless the model was deleted or made private: links to it still match.`,
+        ].join(' '),
+      );
+      expect(
+        noticeOf({
+          input: { author: text },
+          names: { author: { status: 'exact', sent: text, counts: { model: 0 } } },
+        }),
+      ).toBe(
+        `No models matched. The Hub has an account named ${escaped}, and it has no public models. If they moved, call hfhub_get_repo with an ID you know under the old name: it gives the current one.`,
+      );
+      expect(
+        noticeOf({
+          noun: 'Spaces',
+          input: { author: text },
+          names: { author: { status: 'other', sent: text, current: text, counts: { space: 0 } } },
+        }),
+      ).toBe(
+        `No Spaces matched. The Hub's current name for this account is ${escaped}, and it has no public Spaces. If they moved, call hfhub_get_repo with an ID you know under the old name: it gives the current one.`,
+      );
+    });
+
+    it.each<[SearchOutcome['noun'], { model?: number; dataset?: number; space?: number }]>([
+      ['models', { model: 0, dataset: 1, space: 1 }],
+      ['datasets', { model: 1, dataset: 0, space: 1 }],
+      ['Spaces', { model: 1, dataset: 1, space: 0 }],
+    ])('says when an account has no public %s for exact and re-cased names', (noun, counts) => {
+      expect(
+        noticeOf({
+          noun,
+          input: { author: 'THUDM' },
+          names: { author: { status: 'exact', sent: 'THUDM', counts } },
+        }),
+      ).toBe(
+        `No ${noun} matched. The Hub has an account named THUDM, and it has no public ${noun}. If they moved, call hfhub_get_repo with an ID you know under the old name: it gives the current one.`,
+      );
+      expect(
+        noticeOf({
+          noun,
+          input: { author: 'thudm' },
+          names: { author: { status: 'other', sent: 'thudm', current: 'THUDM', counts } },
+        }),
+      ).toBe(
+        `No ${noun} matched. The Hub's current name for this account is THUDM, and it has no public ${noun}. If they moved, call hfhub_get_repo with an ID you know under the old name: it gives the current one.`,
+      );
+    });
+
+    it.each<[SearchOutcome['noun'], { model?: number; dataset?: number; space?: number }]>([
+      ['models', { model: 5, dataset: 0, space: 0 }],
+      ['datasets', { model: 0, dataset: 2, space: 0 }],
+      ['Spaces', { model: 0, dataset: 0, space: 1 }],
+      ['datasets', { model: 0 }],
+    ])(
+      'keeps the existing account sentences when %s count is positive or absent (%j)',
+      (noun, counts) => {
+        expect(
+          noticeOf({
+            noun,
+            input: { author: 'THUDM' },
+            names: { author: { status: 'exact', sent: 'THUDM', counts } },
+          }),
+        ).toBe(
+          `No ${noun} matched. author is spelled correctly: the Hub has an account named THUDM.`,
+        );
+        expect(
+          noticeOf({
+            noun,
+            input: { author: 'thudm' },
+            names: { author: { status: 'other', sent: 'thudm', current: 'THUDM', counts } },
+          }),
+        ).toBe(
+          `No ${noun} matched. The Hub's current name for this account is THUDM; search again with author set to it.`,
+        );
+      },
+    );
+
+    it('keeps notice ordering when an exact author has no public repositories alongside other filters', () => {
+      expect(
+        noticeOf({
+          input: { author: 'THUDM', query: 'glm' },
+          appliedFilters: ['query=glm', 'author=THUDM'],
+          names: { author: { status: 'exact', sent: 'THUDM', counts: { model: 0 } } },
+          resolved: [filter({ status: 'unlisted', kind: 'task', value: 'nap' })],
+        }),
+      ).toBe(
+        [
+          'No models matched.',
+          '"nap" is not in the Hub\'s task list. Look it up with hfhub_lookup_vocabulary (repo_type: model, kind: task).',
+          'The Hub has an account named THUDM, and it has no public models. If they moved, call hfhub_get_repo with an ID you know under the old name: it gives the current one.',
+          'query matches words in repository IDs, not card text; try fewer words.',
+          'Filters combine with AND; drop one and search again.',
         ].join(' '),
       );
     });

@@ -118,6 +118,12 @@ describe('definition', () => {
     ).toEqual(RECOVERY);
   });
 
+  it('points runtime_stage to hfhub_get_repo for runtime_error', () => {
+    const description = searchSpaces.output.shape.spaces.element.shape.runtime_stage.description;
+    expect(description).toContain('hfhub_get_repo');
+    expect(description).toContain('runtime_error');
+  });
+
   it('advertises every input as optional, with no maximum on a number', () => {
     const { properties, ...root } = advertisedInput(searchSpaces);
     expect(root).toEqual({
@@ -467,6 +473,74 @@ describe('rows', () => {
     ]);
   });
 
+  it('keeps only runtime_stage and tolerates errorMessage and volumes on search rows', async () => {
+    hub.answer(
+      PATH,
+      json([
+        {
+          id: 'example-org/failing-space',
+          runtime: {
+            stage: 'CONFIG_ERROR',
+            errorMessage: 'torch version incompatible',
+            volumes: [
+              {
+                type: 'bucket',
+                source: 'example-org/storage',
+                mountPath: '/data',
+                readOnly: false,
+                configuredByUserId: '624bebf604abc7ebb01789af',
+              },
+            ],
+          },
+        },
+        {
+          id: 'example-org/malformed-runtime',
+          runtime: {
+            stage: 'PAUSED',
+            errorMessage: 123,
+            volumes: 'not-an-array',
+          },
+        },
+        {
+          id: 'example-org/malformed-volume-entry',
+          runtime: {
+            stage: 'RUNNING',
+            errorMessage: null,
+            volumes: [null, { type: '', mountPath: '/x' }],
+          },
+        },
+      ]),
+    );
+    const { content, data } = await callList(searchSpaces);
+    expect(data.spaces).toStrictEqual([
+      {
+        repo_id: 'example-org/failing-space',
+        runtime_stage: 'CONFIG_ERROR',
+        licenses: [],
+        models: [],
+        datasets: [],
+      },
+      {
+        repo_id: 'example-org/malformed-runtime',
+        runtime_stage: 'PAUSED',
+        licenses: [],
+        models: [],
+        datasets: [],
+      },
+      {
+        repo_id: 'example-org/malformed-volume-entry',
+        runtime_stage: 'RUNNING',
+        licenses: [],
+        models: [],
+        datasets: [],
+      },
+    ]);
+    expect(content.rows).toEqual(data.spaces.map(shown));
+    expect(JSON.stringify(data)).not.toContain('configuredByUserId');
+    expect(JSON.stringify(content)).not.toContain('torch version incompatible');
+    expect(JSON.stringify(content)).not.toContain('configuredByUserId');
+  });
+
   it('carries text that looks like Markdown unchanged in every field', async () => {
     hub.answer(
       PATH,
@@ -732,6 +806,43 @@ describe('notice', () => {
     );
     expect(data.notice).toBe(
       'limit 3000 is above the 1000-row maximum, so 1000 was applied. No Spaces matched. author must match the namespace exactly, including case. query matches words in repository IDs, not card text; try fewer words. Filters combine with AND; drop one and search again.',
+    );
+  });
+
+  it('says when an author has no public Spaces, and keeps the spelling sentence when numSpaces > 0', async () => {
+    const emptyExact = await matchNothing(
+      { author: 'CohereForAI' },
+      {
+        '/api/organizations/CohereForAI/overview': json({
+          name: 'CohereForAI',
+          numModels: 0,
+          numDatasets: 0,
+          numSpaces: 0,
+        }),
+      },
+    );
+    expect(emptyExact.notice).toBe(
+      'No Spaces matched. The Hub has an account named CohereForAI, and it has no public Spaces. If they moved, call hfhub_get_repo with an ID you know under the old name: it gives the current one.',
+    );
+
+    const emptyOther = await matchNothing({ author: 'cohereforai' });
+    expect(emptyOther.notice).toBe(
+      "No Spaces matched. The Hub's current name for this account is CohereForAI, and it has no public Spaces. If they moved, call hfhub_get_repo with an ID you know under the old name: it gives the current one.",
+    );
+
+    const nonZero = await matchNothing(
+      { author: 'THUDM' },
+      {
+        '/api/organizations/THUDM/overview': json({
+          name: 'THUDM',
+          numModels: 0,
+          numDatasets: 0,
+          numSpaces: 1,
+        }),
+      },
+    );
+    expect(nonZero.notice).toBe(
+      'No Spaces matched. author is spelled correctly: the Hub has an account named THUDM.',
     );
   });
 

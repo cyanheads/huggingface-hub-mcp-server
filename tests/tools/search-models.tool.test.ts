@@ -1265,6 +1265,70 @@ describe('notice', () => {
       "The Hub's current name for this account is Qwen; search again with author set to it.",
     ],
     [
+      { author: 'qwen' },
+      {
+        '/api/organizations/qwen/overview': json({
+          name: 'Qwen',
+          numModels: 471,
+          numDatasets: 14,
+          numSpaces: 34,
+        }),
+      },
+      "The Hub's current name for this account is Qwen; search again with author set to it.",
+    ],
+    [
+      { author: 'THUDM' },
+      {
+        '/api/organizations/THUDM/overview': json({
+          name: 'THUDM',
+          numModels: 0,
+          numDatasets: 0,
+          numSpaces: 1,
+        }),
+      },
+      'The Hub has an account named THUDM, and it has no public models. If they moved, call hfhub_get_repo with an ID you know under the old name: it gives the current one.',
+    ],
+    [
+      { author: 'thudm' },
+      {
+        '/api/organizations/thudm/overview': json({
+          name: 'THUDM',
+          numModels: 0,
+          numDatasets: 0,
+          numSpaces: 1,
+        }),
+      },
+      "The Hub's current name for this account is THUDM, and it has no public models. If they moved, call hfhub_get_repo with an ID you know under the old name: it gives the current one.",
+    ],
+    [
+      { author: 'WizardLM' },
+      {
+        '/api/organizations/WizardLM/overview': new Response(
+          errors.organizationNotFound.body,
+          errors.organizationNotFound,
+        ),
+        '/api/users/WizardLM/overview': json({
+          user: 'WizardLM',
+          numModels: 0,
+          numDatasets: 0,
+          numSpaces: 0,
+        }),
+      },
+      'The Hub has an account named WizardLM, and it has no public models. If they moved, call hfhub_get_repo with an ID you know under the old name: it gives the current one.',
+    ],
+    [
+      { author: 'ExampleOrg' },
+      {
+        '/api/organizations/ExampleOrg/overview': json({
+          name: 'ExampleOrg',
+          numModels: null,
+          numDatasets: '0',
+          numSpaces: 0,
+        }),
+      },
+      'author is spelled correctly: the Hub has an account named ExampleOrg.',
+    ],
+    [
       { trained_on_dataset: 'HuggingfaceFW/fineweb' },
       {
         '/api/datasets/HuggingfaceFW/fineweb': movedTo('/api/datasets/HuggingFaceFW/fineweb'),
@@ -1282,6 +1346,27 @@ describe('notice', () => {
       );
     },
   );
+
+  it('reuses one overview lookup across exact and wrong-case empty model searches', async () => {
+    hub.answer(PATH, json([]), json([]));
+    hub.answer(
+      '/api/organizations/THUDM/overview',
+      json({ name: 'THUDM', numModels: 0, numDatasets: 0, numSpaces: 1 }),
+    );
+    const exact = await callList(searchModels, { author: 'THUDM' });
+    expect(exact.data.notice).toBe(
+      'No models matched. The Hub has an account named THUDM, and it has no public models. If they moved, call hfhub_get_repo with an ID you know under the old name: it gives the current one.',
+    );
+    const lower = await callList(searchModels, { author: 'thudm' });
+    expect(lower.data.notice).toBe(
+      "No models matched. The Hub's current name for this account is THUDM, and it has no public models. If they moved, call hfhub_get_repo with an ID you know under the old name: it gives the current one.",
+    );
+    expect(hub.requests().map(({ pathname }) => pathname)).toEqual([
+      PATH,
+      '/api/organizations/THUDM/overview',
+      PATH,
+    ]);
+  });
 
   it.each(['THUDM/LongBench', 'squad'])(
     'says that the rows for the dataset %s cover one spelling of several',
