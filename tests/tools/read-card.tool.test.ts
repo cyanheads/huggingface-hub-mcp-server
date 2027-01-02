@@ -51,6 +51,8 @@ const RECOVERY = {
     "List this repository's branches and tags with hfhub_list_refs, then call hfhub_read_card again with one of them as revision. A gated repository refuses that list, so for one take the commit from hfhub_get_repo.",
   not_text:
     'This README holds no readable text. Use hfhub_get_repo for the tags and metadata, or hfhub_list_files for the other files.',
+  file_too_large:
+    'This README is over 16 MiB. Use hfhub_get_repo for the tags and metadata, or hfhub_list_files for its size and download_base_url.',
   unknown_section:
     'Call hfhub_read_card without sections to get the current outline, then pass numbers from it.',
   rate_limited:
@@ -888,15 +890,88 @@ describe('failures', () => {
     expect(failure.message).toContain('example-org/example-model');
   });
 
-  it('gives not_text for a README stored in LFS', async () => {
+  it('reads a README stored in LFS up to 16 MiB on both surfaces', async () => {
+    const hash = '53aa51172d142c89d9012cce15ae4d6cc0ca6895895114379cacb4fab128d9db';
+    const cdnBase = 'https://us.aws.cdn.hf.co/xet-bridge-us/example-repo/readme';
+    hub.answer(
+      PATH,
+      file(
+        `version https://git-lfs.github.com/spec/v1\noid sha256:${hash}\nsize ${SMALL_CARD.length}\n`,
+      ),
+    );
+    hub.answer(
+      `/example-org/example-model/resolve/${COMMIT}/README.md`,
+      new Response(null, { status: 302, headers: { location: `${cdnBase}?sig=1` } }),
+    );
+    hub.answer(cdnBase, new Response(SMALL_CARD));
+    const { data } = await read();
+    expect(data).toMatchObject({
+      card_found: true,
+      commit: COMMIT,
+      card_bytes: SMALL_CARD.length,
+    });
+    expect(joined(data)).toBe(SMALL_CARD);
+    expect(hub.requests()).toHaveLength(3);
+  });
+
+  it('gives not_text for a binary README stored in LFS', async () => {
+    const hash = '53aa51172d142c89d9012cce15ae4d6cc0ca6895895114379cacb4fab128d9db';
+    const binary = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x00]);
+    const cdnBase = 'https://us.aws.cdn.hf.co/xet-bridge-us/example-repo/readme-bin';
+    hub.answer(
+      PATH,
+      file(
+        `version https://git-lfs.github.com/spec/v1\noid sha256:${hash}\nsize ${binary.byteLength}\n`,
+      ),
+    );
+    hub.answer(
+      `/example-org/example-model/resolve/${COMMIT}/README.md`,
+      new Response(null, { status: 302, headers: { location: `${cdnBase}?sig=1` } }),
+    );
+    hub.answer(cdnBase, new Response(binary));
+    const failure = await failTool(readCard, ARGS);
+    expectFailure(failure, failureOf('not_text'));
+    expect(failure.text).toContain('binary');
+    expect(failure.text).toContain('5 bytes');
+  });
+
+  it('gives file_too_large in one request for a README stored in LFS over 16 MiB', async () => {
     const hash = '53aa51172d142c89d9012cce15ae4d6cc0ca6895895114379cacb4fab128d9db';
     hub.answer(
       PATH,
       file(`version https://git-lfs.github.com/spec/v1\noid sha256:${hash}\nsize 90868376\n`),
     );
     const failure = await failTool(readCard, ARGS);
-    expectFailure(failure, failureOf('not_text'));
-    expect(failure.text).toContain('LFS');
+    expectFailure(failure, failureOf('file_too_large'));
+    for (const surface of [failure.message, failure.text]) {
+      expect(surface).toContain('90868376');
+      expect(surface).toContain(hash);
+      expect(surface).toContain('16 MiB');
+    }
+    expect(hub.requests()).toHaveLength(1);
+  });
+
+  it('gives file_too_large without hitting storage for a gated LFS README over 16 MiB', async () => {
+    const hash = '53aa51172d142c89d9012cce15ae4d6cc0ca6895895114379cacb4fab128d9db';
+    const big = 16 * 1024 * 1024 + 1;
+    hub.answer(PATH, recorded('gatedFile'));
+    hub.answer(
+      RESOLVE_PATH,
+      new Response(null, {
+        status: 302,
+        headers: {
+          location: 'https://us.aws.cdn.hf.co/xet-bridge-us/gated/huge-readme?sig=1',
+          'x-repo-commit': COMMIT,
+          'x-linked-size': String(big),
+          'x-linked-etag': `"${hash}"`,
+        },
+      }),
+    );
+    const failure = await failTool(readCard, ARGS);
+    expectFailure(failure, failureOf('file_too_large'));
+    expect(failure.text).toContain(String(big));
+    expect(failure.text).toContain(hash);
+    expect(hub.requests()).toHaveLength(2);
   });
 
   it.each([

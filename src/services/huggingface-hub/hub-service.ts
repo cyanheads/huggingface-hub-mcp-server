@@ -5,15 +5,18 @@
 
 import type { Context, z } from '@cyanheads/mcp-ts-core';
 import type { AppConfig } from '@cyanheads/mcp-ts-core/config';
-import { McpError, serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
+import { JsonRpcErrorCode, McpError, serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
 import { getServerConfig } from '@/config/server-config.js';
 import { type Copy, DailyCopy, ResponseCache } from './cache.js';
 import {
   type ConfigurationDetails,
   ConfigurationInfoSchema,
+  type DatasetRowsPage,
+  DatasetRowsSchema,
   type DatasetSize,
   DatasetSizeSchema,
   toConfigurationDetails,
+  toDatasetRowsPage,
   toDatasetSize,
   toRefusal,
   type ViewerRefusal,
@@ -29,15 +32,18 @@ import {
 import {
   type AnswerReader,
   buildHubUrl,
+  HUB_ORIGIN,
   type HubAnswer,
   HubHttp,
   type HubRequest,
+  MAX_BODY_BYTES,
   type MaybePrivate,
   readJson,
   requestUrl,
 } from './http.js';
 import { currentRepoId } from './identifiers.js';
 import {
+  dropUndefined,
   type RecordSource,
   toDatasetRecord,
   toDatasetRow,
@@ -53,6 +59,7 @@ import {
   DatasetRecordSchema,
   DatasetSchema,
   FolderSizeSchema,
+  type HubAccountOverview,
   ModelRecordSchema,
   ModelSchema,
   OrganizationNameSchema,
@@ -64,8 +71,9 @@ import {
   UserNameSchema,
 } from './schemas.js';
 import { HardwareListSchema, type SpaceHardware, toHardwareByName } from './space-hardware.js';
-import { readContent } from './text-file.js';
+import { type RawContent, readContent, readResolvedContent } from './text-file.js';
 import type {
+  AccountCounts,
   DatasetRow,
   DatasetSearch,
   DatasetSort,
@@ -180,7 +188,7 @@ const urlOf = (req: HubRequest): string => requestUrl(req).href;
 
 /** @param route - The path segment that follows the ID; undefined when the ID ends the path. */
 function toAddress(answer: HubAnswer, repo: RepoRef, route?: string): RepoAddress {
-  const repo_id = currentRepoId(answer.url, repo, route);
+  const repo_id = currentRepoId(answer.hubUrl ?? answer.url, repo, route);
   return repo_id === repo.id ? { repo_id } : { repo_id, requested_id: repo.id };
 }
 
@@ -196,22 +204,41 @@ function nextCursor({ headers }: HubAnswer, operation: string): { hubCursor?: st
   );
 }
 
-function toRepoFile(answer: HubAnswer, address: RepoAddress): RepoFile {
-  const commit = answer.headers.get('x-repo-commit');
+function commitOf(answer: HubAnswer): string {
+  const commit =
+    answer.url.origin === HUB_ORIGIN
+      ? (answer.headers.get('x-repo-commit') ?? answer.hubCommit)
+      : answer.hubCommit;
   if (!commit) {
     throw serviceUnavailable('Hugging Face sent a file without naming the commit it is from.', {
       retryable: false,
     });
   }
-  return { address, commit, content: readContent(answer.body), sizeBytes: answer.body.byteLength };
+  return commit;
 }
 
 /** Whether `error` is this server's own failure with that `reason`. */
 export const hasReason = (error: unknown, reason: string): boolean =>
   error instanceof McpError && error.data?.reason === reason;
 
-const toNameCheck = (sent: string, current: string): NameCheck =>
-  current === sent ? { status: 'exact', sent } : { status: 'other', sent, current };
+interface AccountOverview {
+  counts?: AccountCounts;
+  name: string;
+}
+
+function toAccountCounts(overview: HubAccountOverview): AccountCounts | undefined {
+  const counts = dropUndefined({
+    model: overview.numModels,
+    dataset: overview.numDatasets,
+    space: overview.numSpaces,
+  });
+  return Object.keys(counts).length > 0 ? counts : undefined;
+}
+
+const toNameCheck = (sent: string, current: string, counts?: AccountCounts): NameCheck => ({
+  ...(current === sent ? { status: 'exact', sent } : { status: 'other', sent, current }),
+  ...(counts !== undefined && { counts }),
+});
 
 /** How one repository type is searched. */
 interface SearchSpec<Repo extends MaybePrivate, Row> {
@@ -227,6 +254,22 @@ interface RecordSpec<Repo extends MaybePrivate> {
   schema: z.ZodType<Repo>;
   toRecord: (repo: Repo, source: RecordSource) => RepoRecord;
 }
+
+/** Parameters for one dataset viewer row page (`/rows`, `/search`, or `/filter`). */
+export interface DatasetRowsQuery {
+  config: string;
+  length: number;
+  offset: number;
+  query?: string | undefined;
+  split: string;
+  where?: string | undefined;
+}
+
+/** Outcome of {@link HubService.readDatasetRows}. */
+export type DatasetRowsResult =
+  | { kind: 'page'; page: DatasetRowsPage }
+  | { kind: 'refusal'; refusal: ViewerRefusal }
+  | { kind: 'query_timeout' };
 
 export class HubService {
   readonly #cache = new ResponseCache();
@@ -398,22 +441,26 @@ export class HubService {
       quota: 'api',
       segments: ['api', kind, name, 'overview'],
     });
-    const read = (kind: 'organizations' | 'users', schema: z.ZodType<string>) =>
+    const read = (kind: 'organizations' | 'users', schema: z.ZodType<HubAccountOverview>) =>
       this.#http.request(at(kind), { read: (answer) => readJson(answer, schema, operation) }, ctx);
-    // The name is kept under one address, whichever kind of account has it.
-    const load = async (): Promise<string> => {
+    // The overview is kept under one case-insensitive address, whichever kind of account has it.
+    const load = async (): Promise<AccountOverview> => {
+      let overview: HubAccountOverview;
       try {
-        return await read('organizations', OrganizationNameSchema);
+        overview = await read('organizations', OrganizationNameSchema);
       } catch (error) {
         if (!hasReason(error, 'account_not_found')) throw error;
-        return await read('users', UserNameSchema);
+        overview = await read('users', UserNameSchema);
       }
+      const counts = toAccountCounts(overview);
+      return counts === undefined ? { name: overview.name } : { name: overview.name, counts };
     };
     const { segments } = at('organizations');
+    const overviewKey = buildHubUrl(['api', 'organizations', name.toLowerCase(), 'overview']).href;
     return this.#checkOnce(segments, async () => {
       try {
-        const address = urlOf(at('organizations'));
-        return toNameCheck(name, await this.#cache.getOrLoad(address, CONTENT_TTL_MS, load));
+        const overview = await this.#cache.getOrLoad(overviewKey, CONTENT_TTL_MS, load);
+        return toNameCheck(name, overview.name, overview.counts);
       } catch (error) {
         if (hasReason(error, 'account_not_found')) return { status: 'missing', sent: name };
         throw error;
@@ -521,32 +568,152 @@ export class HubService {
     );
   }
 
+  /**
+   * One page of rows from the dataset viewer (`/rows`, `/search`, or `/filter`), cached raw for 60 seconds so repeat calls with different `columns` or `max_cell_chars` send no requests. Search and filter run on the isolated `viewer-query` lane; a timeout there returns `{ kind: 'query_timeout' }` unless the caller aborted.
+   *
+   * @param id - The dataset's current ID. The viewer refuses a former one.
+   */
+  async readDatasetRows(
+    id: string,
+    options: DatasetRowsQuery,
+    ctx: Context,
+  ): Promise<DatasetRowsResult> {
+    const isSearch = options.query !== undefined;
+    const isFilter = !isSearch && options.where !== undefined;
+    const isQuery = isSearch || isFilter;
+    const endpoint = isSearch ? 'search' : isFilter ? 'filter' : 'rows';
+    const operation = isSearch
+      ? 'dataset row search'
+      : isFilter
+        ? 'dataset row filter'
+        : 'dataset rows';
+    const req: HubRequest = {
+      operation,
+      quota: isQuery ? 'viewer-query' : 'viewer',
+      segments: [endpoint],
+      query: toQuery([
+        ['dataset', id],
+        ['config', options.config],
+        ['split', options.split],
+        ['query', isSearch ? options.query : undefined],
+        ['where', isFilter ? options.where : undefined],
+        ['offset', options.offset],
+        ['length', options.length],
+      ]),
+    };
+    try {
+      const page = await this.#get(
+        req,
+        (answer) => toDatasetRowsPage(readJson(answer, DatasetRowsSchema, operation), answer),
+        LISTING_TTL_MS,
+        ctx,
+      );
+      return { kind: 'page', page };
+    } catch (error) {
+      if (ctx.signal.aborted) throw error;
+      const refusal = toRefusal(error);
+      if (refusal) return { kind: 'refusal', refusal };
+      if (isQuery && error instanceof McpError && error.code === JsonRpcErrorCode.Timeout) {
+        return { kind: 'query_timeout' };
+      }
+      throw error;
+    }
+  }
+
   /** Throws `path_not_found` when nothing, or a folder, is at `path`. */
   readTextFile(
     repo: RepoRef,
     file: { path: string; revision: string },
     ctx: Context,
   ): Promise<RepoFile> {
-    const at = (route: 'raw' | 'resolve'): HubRequest => ({
+    const rawReq: HubRequest = {
       operation: 'file read',
       quota: 'files',
-      segments: sitePath(repo, route, file.revision, ...splitPath(file.path)),
+      segments: sitePath(repo, 'raw', file.revision, ...splitPath(file.path)),
       target: { repo, ...file },
-    });
-    const readAt = (route: 'raw' | 'resolve') =>
-      this.#http.request(
-        at(route),
-        { read: (answer) => toRepoFile(answer, toAddress(answer, repo, route)) },
+    };
+    const readResolved = (
+      targetRepo: RepoRef,
+      revision: string,
+      known?: { address: RepoAddress; commit: string },
+    ): Promise<RepoFile> => {
+      const req: HubRequest = {
+        allowStorageRedirect: true,
+        operation: 'file read',
+        quota: 'files',
+        segments: sitePath(targetRepo, 'resolve', revision, ...splitPath(file.path)),
+        target: { path: file.path, repo: targetRepo, revision },
+      };
+      return this.#http.request(
+        req,
+        {
+          read: (answer) => {
+            const address =
+              known?.address ??
+              ((answer.hubUrl ?? answer.url).origin === HUB_ORIGIN
+                ? toAddress(answer, targetRepo, 'resolve')
+                : { repo_id: targetRepo.id });
+            if (answer.tooLarge) {
+              return {
+                address,
+                commit: known?.commit ?? answer.hubCommit ?? '',
+                content: { kind: 'too_large', ...answer.tooLarge },
+                sizeBytes: answer.tooLarge.sizeBytes,
+              };
+            }
+            return {
+              address,
+              commit: known?.commit ?? commitOf(answer),
+              content: readResolvedContent(answer.body),
+              sizeBytes: answer.body.byteLength,
+            };
+          },
+        },
         ctx,
       );
-    return this.#cache.getOrLoad(urlOf(at('raw')), CONTENT_TTL_MS, async () => {
+    };
+
+    return this.#cache.getOrLoad(urlOf(rawReq), CONTENT_TTL_MS, async () => {
+      let raw: { address: RepoAddress; commit: string; content: RawContent; sizeBytes: number };
       try {
-        return await readAt('raw');
+        raw = await this.#http.request(
+          rawReq,
+          {
+            read: (answer) => ({
+              address: toAddress(answer, repo, 'raw'),
+              commit: commitOf(answer),
+              content: readContent(answer.body),
+              sizeBytes: answer.body.byteLength,
+            }),
+          },
+          ctx,
+        );
       } catch (error) {
         if (file.path !== README || !hasReason(error, 'repo_gated')) throw error;
         // `/resolve/` alone gives out a gated repository's README. It serves an old ID without saying what the current one is, so `/raw/` goes first.
-        return await readAt('resolve');
+        return await readResolved(repo, file.revision);
       }
+      if (raw.content.kind !== 'lfs_pointer') {
+        return {
+          address: raw.address,
+          commit: raw.commit,
+          content: raw.content,
+          sizeBytes: raw.sizeBytes,
+        };
+      }
+      const { sha256, sizeBytes } = raw.content;
+      if (sizeBytes > MAX_BODY_BYTES) {
+        return {
+          address: raw.address,
+          commit: raw.commit,
+          content: { kind: 'too_large', sha256, sizeBytes },
+          sizeBytes,
+        };
+      }
+      return await readResolved({ type: repo.type, id: raw.address.repo_id }, raw.commit, {
+        address: raw.address,
+        commit: raw.commit,
+      });
     });
   }
 

@@ -19,6 +19,10 @@ import type { HubRequest, Quota } from './http.js';
 /** Redirects the fetch helper hands back unfollowed. */
 export const REDIRECT_STATUSES: readonly number[] = [301, 302, 303, 307, 308];
 
+/** Whether a quota targets the Hub's dataset viewer host (`datasets-server.huggingface.co`). */
+export const isViewerQuota = (quota: Quota): boolean =>
+  quota === 'viewer' || quota === 'viewer-query';
+
 /** What the Hub's `RateLimit` header calls each of its quotas. The dataset viewer sends no such header. */
 const QUOTA_NAMES: Readonly<Partial<Record<Quota, string>>> = { api: 'api', files: 'resolvers' };
 
@@ -27,6 +31,23 @@ const PASSING_VIEWER_CODES: ReadonlySet<string> = new Set([
   'AuthCheckHubRequestError',
   'UnexpectedApiError',
 ]);
+
+/** Wraps a failure from a redirected `*.hf.co` storage host so {@link classifyFailure} isolates it from Hub status rules and the `hub-files` pacer. */
+export class StorageFetchError extends Error {
+  constructor(cause: unknown) {
+    super('Storage host request failed.', { cause });
+  }
+}
+
+/** Destination and Hub metadata carried on a redirect response. */
+export interface RedirectHop {
+  commit?: string;
+  linkedSha256?: string;
+  linkedSize?: number;
+  url: URL;
+}
+
+const LINKED_SHA256 = /^"?([0-9a-f]{64})"?$/i;
 
 /** The parts of the fetch helper's error for a non-2xx answer that its classification reads. */
 const HttpFailureSchema = z.object({
@@ -38,6 +59,9 @@ const HttpFailureSchema = z.object({
       ratelimit: z.string().optional(),
       'x-error-code': z.string().optional(),
       'x-error-message': z.string().optional(),
+      'x-linked-etag': z.string().optional(),
+      'x-linked-size': z.string().optional(),
+      'x-repo-commit': z.string().optional(),
     })
     .default({}),
 });
@@ -72,6 +96,44 @@ function unknownProvider(sent: string, hubMessage: string): string {
 }
 
 /**
+ * Classifies a failure from a redirected `*.hf.co` storage host as `ServiceUnavailable` — never as a Hub repository reason or `rate_limited`, so storage errors cannot misreport repo state or close the `hub-files` pacer.
+ */
+function classifyStorageFailure(
+  req: HubRequest,
+  cause: unknown,
+  attemptTimeoutMs: number,
+): unknown {
+  if (!(cause instanceof McpError)) return cause;
+  const { operation } = req;
+  const because = { cause };
+
+  switch (cause.data?.errorSource ?? cause.data?.reason) {
+    case 'FetchTimeout':
+      return serviceUnavailable(
+        `Hugging Face file storage did not finish the ${operation} within ${attemptTimeoutMs / 1_000} seconds.`,
+        undefined,
+        because,
+      );
+    case 'FetchNetworkErrorWrapper':
+      return serviceUnavailable(
+        `Hugging Face file storage could not be reached for the ${operation}.`,
+        undefined,
+        because,
+      );
+  }
+
+  const failure = HttpFailureSchema.safeParse(cause.data);
+  if (!failure.success) return cause;
+  const { status } = failure.data;
+  const isTransient = status === 408 || status === 429 || (status >= 500 && status !== 501);
+  return serviceUnavailable(
+    `Hugging Face file storage failed to answer the ${operation} request (HTTP ${status}).`,
+    isTransient ? undefined : { retryable: false },
+    because,
+  );
+}
+
+/**
  * Turns a failed fetch into this server's own error, keeping the original as `cause` only: its message and headers are the Hub's, and the Hub's 401 text would read as an authentication failure. The names of inference providers are the one thing quoted from it. An abort and an error raised here pass through unchanged.
  *
  * @param attemptTimeoutMs - The time one attempt was given.
@@ -81,6 +143,9 @@ export function classifyFailure(
   error: unknown,
   attemptTimeoutMs: number,
 ): unknown {
+  if (error instanceof StorageFetchError) {
+    return classifyStorageFailure(req, error.cause, attemptTimeoutMs);
+  }
   if (!(error instanceof McpError)) return error;
   const { operation, target } = req;
   const because = { cause: error };
@@ -116,7 +181,7 @@ export function classifyFailure(
       because,
     );
   }
-  if (req.quota === 'viewer' && hubCode && !PASSING_VIEWER_CODES.has(hubCode)) {
+  if (isViewerQuota(req.quota) && hubCode && !PASSING_VIEWER_CODES.has(hubCode)) {
     return new McpError(
       error.code,
       `Hugging Face's dataset viewer has no answer to the ${operation} request (HTTP ${status}).`,
@@ -233,18 +298,50 @@ export function isOnOtherQuota(req: HubRequest, error: unknown): boolean {
   return own !== undefined && named.length > 0 && !named.includes(own);
 }
 
+/** Whether `url` is an HTTPS storage host under `*.hf.co` with default port and no userinfo. */
+function isStorageHost(url: URL): boolean {
+  if (url.protocol !== 'https:' || url.port !== '' || url.username !== '' || url.password !== '') {
+    return false;
+  }
+  const labels = url.hostname.split('.');
+  return (
+    labels.length >= 3 &&
+    labels.at(-2) === 'hf' &&
+    labels.at(-1) === 'co' &&
+    labels.every((label) => label.length > 0)
+  );
+}
+
 /**
- * Where a redirect leads, or undefined when `error` is another failure. No site but the one that was asked is followed: another's answer would say nothing about a repository.
+ * Where a redirect leads, or undefined when `error` is another failure. Normally only the host that was asked is followed; with `allowStorageRedirect`, a file read may also follow to a signed `https://*.hf.co` storage host, and once there may never bounce back to `huggingface.co`.
  *
- * @throws {McpError} `ServiceUnavailable` when the redirect leaves that site.
+ * @throws {McpError} `ServiceUnavailable` when the redirect leaves the permitted hosts.
  */
-export function redirectTarget(error: unknown, from: URL): URL | undefined {
+export function redirectTarget(
+  error: unknown,
+  from: URL,
+  allowStorageRedirect = false,
+): RedirectHop | undefined {
   if (!(error instanceof McpError)) return;
   const { data } = HttpFailureSchema.safeParse(error.data);
   const location = data?.headers.location;
   if (!data || location === undefined || !REDIRECT_STATUSES.includes(data.status)) return;
-  const target = URL.canParse(location, from) ? new URL(location, from) : undefined;
-  if (target?.origin === from.origin) return target;
+  const url = URL.parse(location, from);
+  const isSameOrigin =
+    url !== null && url.origin === from.origin && url.username === '' && url.password === '';
+  if (isSameOrigin || (allowStorageRedirect && url !== null && isStorageHost(url))) {
+    const commit = data.headers['x-repo-commit'] || undefined;
+    const rawSize = data.headers['x-linked-size'];
+    const linkedSize = rawSize !== undefined && /^\d+$/.test(rawSize) ? Number(rawSize) : undefined;
+    const rawEtag = data.headers['x-linked-etag'];
+    const linkedSha256 = rawEtag ? LINKED_SHA256.exec(rawEtag)?.[1]?.toLowerCase() : undefined;
+    return {
+      url,
+      ...(commit !== undefined && { commit }),
+      ...(linkedSize !== undefined && { linkedSize }),
+      ...(linkedSha256 !== undefined && { linkedSha256 }),
+    };
+  }
   throw serviceUnavailable(
     'Hugging Face redirected this request to another site.',
     { retryable: false },

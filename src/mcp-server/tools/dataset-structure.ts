@@ -13,6 +13,7 @@ import { getHubService } from '@/services/huggingface-hub/hub-service.js';
 import { isGated } from '@/services/huggingface-hub/normalize.js';
 import type { RepoRecord, RepoType } from '@/services/huggingface-hub/types.js';
 import { fold } from '@/services/huggingface-hub/vocabulary.js';
+import { RECORD_LIST_ITEMS } from './long-lists.js';
 import { joinNotices } from './notices.js';
 import { readOptional } from './optional-read.js';
 import { code, codeSpan, fieldLine } from './render.js';
@@ -65,6 +66,12 @@ export const structureOutput = {
     .object({
       ...sourceOutput,
       ...rowsOutput,
+      estimated_row_count: z
+        .number()
+        .optional()
+        .describe(
+          "The viewer's estimated row total, given only where it knows that it counted a part. Sums all counted configurations across pages, which can overlap. An extrapolation, which can even fall below row_count.",
+        ),
       offset: z.number().describe('Requested zero-based position in each configuration list.'),
       next_offset: z
         .number()
@@ -98,7 +105,7 @@ export const structureOutput = {
     })
     .optional()
     .describe(
-      "The dataset's configurations (subsets) and splits with their rows, from the Hub's dataset viewer, when dataset_structure was true and it could be read. row_count sums all counted configurations across pages. Configurations can overlap.",
+      "The dataset's configurations (subsets) and splits with their rows, from the Hub's dataset viewer, when dataset_structure was true and it could be read. row_count and estimated_row_count each sum all counted configurations across pages. Configurations can overlap.",
     ),
   config_details: z
     .object({
@@ -120,7 +127,9 @@ export const structureOutput = {
             })
             .describe('One column.'),
         )
-        .describe('Every column.'),
+        .describe(
+          `Columns of the configuration, the first ${RECORD_LIST_ITEMS} unless full_lists is true.`,
+        ),
       class_labels: z
         .array(
           z
@@ -133,13 +142,23 @@ export const structureOutput = {
               names: z
                 .array(z.string())
                 .describe(
-                  'What its numbers mean, in order: the first name is 0. A -1 is no label.',
+                  `What its numbers mean, in order: the first name is 0, and the first ${RECORD_LIST_ITEMS} are shown unless full_lists is true. A -1 is no label.`,
                 ),
+              names_count: z
+                .number()
+                .optional()
+                .describe('How many names there are, when names shows only the first of them.'),
             })
             .describe('One class label.'),
         )
         .describe(
-          'Names behind the numbers of every column or field of type class label. Empty when there is none.',
+          `Names behind the numbers of every column or field of type class label, the first ${RECORD_LIST_ITEMS} unless full_lists is true. Empty when there is none.`,
+        ),
+      class_labels_count: z
+        .number()
+        .optional()
+        .describe(
+          'How many class label columns or fields there are, when class_labels shows only the first of them.',
         ),
     })
     .optional()
@@ -192,25 +211,33 @@ const UNSUPPORTED: ReadonlyMap<string, string> = new Map([
   ['NotSupportedTagNFAAError', 'it leaves out datasets tagged as not for all audiences'],
 ]);
 
-/** Why a read gave nothing, as the end of a sentence about the viewer. */
-function causeOf(refusal: ViewerRefusal | undefined, { gated }: RepoRecord): string {
+/** Why a read gave nothing, as the end of a sentence about the viewer. Defaults to Markdown (`codeSpan`) for notices; pass `{ format: 'plain' }` for error messages that the framework escapes itself. */
+export function causeOf(
+  refusal: ViewerRefusal | undefined,
+  { gated }: Pick<RepoRecord, 'gated'>,
+  toolName = 'hfhub_get_repo',
+  { format = 'markdown' }: { format?: 'markdown' | 'plain' } = {},
+): string {
   switch (refusal?.why) {
     case undefined:
-      return 'the read failed. Call hfhub_get_repo again in a minute to retry.';
+      return `the read failed. Call ${toolName} again in a minute to retry.`;
+    case 'invalid_parameter':
+      return 'it did not accept one of the request parameters.';
     case 'no_access':
       return isGated(gated)
         ? 'it refuses gated datasets.'
         : 'it says that this dataset is missing or not public.';
     case 'not_ready':
-      return 'it has yet to process the data. Call hfhub_get_repo again in a few minutes.';
+      return `it has yet to process the data. Call ${toolName} again in a few minutes.`;
     case 'renamed':
-      return 'it says that this dataset was just renamed. Call hfhub_get_repo again in a few minutes.';
+      return `it says that this dataset was just renamed. Call ${toolName} again in a few minutes.`;
     case 'unknown':
       return 'it holds nothing under that name.';
     case 'unsupported': {
       const phrase =
         UNSUPPORTED.get(refusal.code) ?? 'it does not support the data or failed to process it';
-      return `${phrase} (${codeSpan(refusal.code)}).`;
+      const codeText = format === 'plain' ? refusal.code : codeSpan(refusal.code);
+      return `${phrase} (${codeText}).`;
     }
   }
 }
@@ -264,7 +291,9 @@ function sizeNotice(size: DatasetSize): string | undefined {
       `Rows are unknown for the configurations that the dataset viewer ${unknown.join(' or ')}${configurations.length > 0 ? ', and row_count leaves them out' : ''}.`,
     namesOf(size).length === 0 && 'The dataset viewer lists no configurations of this dataset.',
     partial &&
-      'The dataset viewer read only a part of this dataset, so row counts can be too low. estimated_row_count is its estimate of the whole; a count without one may be whole or not.',
+      (configurations.length > 1
+        ? 'The dataset viewer read only a part of this dataset, so row counts can be too low. The aggregate estimated_row_count sums configuration estimates, which can overlap; a count without an estimate may be whole or not.'
+        : 'The dataset viewer read only a part of this dataset, so row counts can be too low. estimated_row_count is its estimate of the whole; a count without one may be whole or not.'),
   );
 }
 
@@ -446,7 +475,8 @@ const unlessEmpty = (names: readonly string[]) => (names.length > 0 ? names : un
 export const structureLines = (structure: Shown<'dataset_structure'>): string[] => [
   fieldLine({
     [structure.total_count > 1 ? 'Sum of rows' : 'Rows']: structure.row_count,
-    'Estimated rows': structure.estimated_row_count,
+    [structure.total_count > 1 ? 'Sum of estimated rows' : 'Estimated rows']:
+      structure.estimated_row_count,
     ...sourceFields(structure),
     Configurations: structure.total_count,
     Failed: structure.failed_count,
@@ -474,14 +504,16 @@ export const configurationLines = (details: Shown<'config_details'>): string[] =
     ...rowFields(details),
     ...sourceFields(details),
     Columns: details.column_count,
+    'Class labels in all': details.class_labels_count,
   }),
   ...details.splits.map((split) => `- ${fieldLine({ Split: split.name, ...rowFields(split) })}`),
   ...details.columns.map(({ name, type }) => `- ${fieldLine({ Column: name, Type: type })}`),
   ...details.class_labels.map(
-    ({ column, names }) =>
+    ({ column, names, names_count }) =>
       `- ${fieldLine({
         'Labels of': column,
         Names: names.map((name, index) => `${index}: ${name}`).join('; '),
+        'Names in all': names_count,
       })}`,
   ),
 ];

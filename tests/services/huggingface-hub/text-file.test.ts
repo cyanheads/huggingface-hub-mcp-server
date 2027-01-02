@@ -5,7 +5,11 @@
 
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { readContent, sliceText } from '@/services/huggingface-hub/text-file.js';
+import {
+  readContent,
+  readResolvedContent,
+  sliceText,
+} from '@/services/huggingface-hub/text-file.js';
 import { readCard } from '../../fixtures/huggingface-hub/read-card.js';
 
 const utf8 = (text: string): Uint8Array => new TextEncoder().encode(text);
@@ -59,6 +63,15 @@ describe('readContent', () => {
       expect(readContent(utf8(pointer))).toMatchObject({ sizeBytes: 6_938_078_334 });
     });
 
+    it('keeps a size of 0 bytes', () => {
+      const pointer = POINTER.replace('90868376', '0');
+      expect(readContent(utf8(pointer))).toEqual({
+        kind: 'lfs_pointer',
+        sha256: SHA256,
+        sizeBytes: 0,
+      });
+    });
+
     it.each([
       ['text after it', `${POINTER}and more\n`],
       ['text before it', `A pointer looks like this:\n${POINTER}`],
@@ -110,6 +123,57 @@ describe('readContent', () => {
         },
       ),
     );
+  });
+});
+
+describe('readResolvedContent', () => {
+  it('returns literal LFS pointer text without re-detecting it as a pointer', () => {
+    expect(readResolvedContent(utf8(POINTER))).toEqual({ kind: 'text', text: POINTER });
+    expect(readResolvedContent(utf8(POINTER.trimEnd()))).toEqual({
+      kind: 'text',
+      text: POINTER.trimEnd(),
+    });
+  });
+
+  it('normalizes CRLF and CR line endings and keeps a BOM', () => {
+    expect(readResolvedContent(utf8(`${BYTE_ORDER_MARK}a\r\nb\rc\n`))).toEqual({
+      kind: 'text',
+      text: `${BYTE_ORDER_MARK}a\nb\nc\n`,
+    });
+  });
+
+  it.each([
+    ['a NUL byte', [0x61, 0x00, 0x62]],
+    ['invalid UTF-8', [0x50, 0x4b, 0x03, 0x04, 0xff]],
+  ])('returns binary for %s', (_case, bytes) => {
+    expect(readResolvedContent(Uint8Array.from(bytes))).toEqual({ kind: 'binary' });
+  });
+
+  it.each([
+    ['line breaks with spaces', (n: number) => '  \r\n'.repeat(n)],
+    ['long section prefix before newline', (n: number) => `${'§1 x'.repeat(n)}\ny`],
+    [
+      'pointer prefix with many digits',
+      (n: number) =>
+        `version https://git-lfs.github.com/spec/v1\noid sha256:${SHA256}\nsize ${'9'.repeat(n)}x`,
+    ],
+  ])('decodes and normalizes in linear time: %s', { timeout: 0 }, (_case, build) => {
+    const cpuMs = (size: number) => {
+      const bytes = utf8(build(size));
+      const runs: number[] = [];
+      for (let run = 0; run < 5; run += 1) {
+        const before = process.threadCpuUsage();
+        const result = readContent(bytes);
+        const { system, user } = process.threadCpuUsage(before);
+        expect(result.kind).toBe('text');
+        runs.push((system + user) / 1_000);
+      }
+      return Math.min(...runs);
+    };
+    const first = cpuMs(5_000);
+    let last = first;
+    for (let size = 10_000; size <= 320_000; size *= 2) last = cpuMs(size);
+    expect(last / Math.max(first, 0.1)).toBeLessThan(256);
   });
 });
 

@@ -76,14 +76,24 @@ const API_BODIES: readonly (readonly [path: RegExp, body: object])[] = [
   [/^\/api\/spaces\//, recordSpace],
 ];
 
-/** What the dataset viewer sends. It has one dataset, and knows the columns of its configuration `cola`. */
+/** What the dataset viewer sends. It has one dataset, knows the columns of its configuration `cola`, and answers `/rows`, `/search`, and `/filter` for `cola`/`train`. */
 function viewerAnswer({ pathname, searchParams }: URL): Response | undefined {
   const config = searchParams.get('config');
-  const recorded = {
-    '/size': viewer.size,
-    '/info': config === 'cola' ? viewer.info : viewer.refused.unknownConfig,
-  }[pathname];
-  return recorded && Response.json(recorded.body, recorded);
+  const split = searchParams.get('split');
+  if (pathname === '/size') return Response.json(viewer.size.body, viewer.size);
+  if (pathname === '/info') {
+    const recorded = config === 'cola' ? viewer.info : viewer.refused.unknownConfig;
+    return Response.json(recorded.body, recorded);
+  }
+  if (pathname === '/rows' || pathname === '/search' || pathname === '/filter') {
+    if (config !== 'cola' || split !== 'train') {
+      return Response.json(viewer.refused.unknownConfig.body, viewer.refused.unknownConfig);
+    }
+    const recorded =
+      pathname === '/search' ? viewer.search : pathname === '/filter' ? viewer.filter : viewer.rows;
+    return Response.json(recorded.body, recorded);
+  }
+  return;
 }
 
 /** What the Hub sends for one address. A list has a first page and an empty second one. Undefined when this server has no business there. */

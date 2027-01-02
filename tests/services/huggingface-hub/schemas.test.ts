@@ -223,6 +223,102 @@ describe('Space runtime', () => {
       'MOVING',
     );
   });
+
+  it('reads errorMessage and tolerates null or non-string values on both Space schemas', () => {
+    for (const schema of [SpaceSchema, SpaceRecordSchema]) {
+      expect(
+        schema.parse({ id: 'a/b', runtime: { stage: 'CONFIG_ERROR', errorMessage: 'bad torch' } })
+          .runtime?.errorMessage,
+      ).toBe('bad torch');
+      for (const odd of [undefined, null, 42, false, ['err'], { text: 'err' }]) {
+        const parsed = schema.parse({ id: 'a/b', runtime: { stage: 'PAUSED', errorMessage: odd } });
+        expect(parsed.runtime?.stage).toBe('PAUSED');
+        expect(parsed.runtime?.errorMessage).toBeUndefined();
+      }
+    }
+  });
+
+  it('reads volumes, strips configuredByUserId, and tolerates malformed entries or shapes on both Space schemas', () => {
+    const rawVolumes = [
+      {
+        type: 'bucket',
+        source: 'example-org/space-storage',
+        mountPath: '/data',
+        readOnly: false,
+        configuredByUserId: '624bebf604abc7ebb01789af',
+      },
+      {
+        type: 'model',
+        source: 'example-org/weights',
+        mountPath: '/weights',
+        readOnly: true,
+        revision: 'v1.0',
+        configuredByUserId: '69fef44dc1ba6482e331bb53',
+      },
+      {
+        type: 'dataset',
+        source: 'example-org/corpus',
+        mountPath: '/corpus',
+        readOnly: 'yes',
+        revision: '  \t ',
+      },
+    ];
+    for (const schema of [SpaceSchema, SpaceRecordSchema]) {
+      const parsed = schema.parse({ id: 'a/b', runtime: { volumes: rawVolumes } });
+      expect(parsed.runtime?.volumes).toEqual([
+        {
+          type: 'bucket',
+          source: 'example-org/space-storage',
+          mountPath: '/data',
+          readOnly: false,
+        },
+        {
+          type: 'model',
+          source: 'example-org/weights',
+          mountPath: '/weights',
+          readOnly: true,
+          revision: 'v1.0',
+        },
+        {
+          type: 'dataset',
+          source: 'example-org/corpus',
+          mountPath: '/corpus',
+        },
+      ]);
+      expect(JSON.stringify(parsed)).not.toContain('configuredByUserId');
+
+      const mixed = schema.parse({
+        id: 'a/b',
+        runtime: {
+          stage: 'RUNNING',
+          volumes: [
+            rawVolumes[0],
+            null,
+            'bad',
+            { type: '', source: 'a/b', mountPath: '/x' },
+            { type: 'bucket', source: '  ', mountPath: '/x' },
+            { type: 'bucket', source: 'a/b', mountPath: '' },
+            { type: 'bucket', source: 'a/b' },
+          ],
+        },
+      });
+      expect(mixed.runtime?.volumes).toEqual([
+        {
+          type: 'bucket',
+          source: 'example-org/space-storage',
+          mountPath: '/data',
+          readOnly: false,
+        },
+      ]);
+
+      expect(schema.parse({ id: 'a/b', runtime: { volumes: [] } }).runtime?.volumes).toEqual([]);
+      for (const odd of [undefined, null, 'bad', 7, {}, false]) {
+        const parsedOdd = schema.parse({ id: 'a/b', runtime: { stage: 'RUNNING', volumes: odd } });
+        expect(parsedOdd.runtime?.stage).toBe('RUNNING');
+        expect(parsedOdd.runtime?.volumes).toBeUndefined();
+      }
+    }
+  });
 });
 
 describe('cardData', () => {
@@ -322,15 +418,59 @@ describe('RefsSchema', () => {
   });
 });
 
-describe('account names', () => {
-  it('are read from the key of their kind, and required', () => {
-    expect(OrganizationNameSchema.parse({ name: 'Qwen', fullname: 'Qwen Team' })).toBe('Qwen');
-    expect(UserNameSchema.parse({ user: 'example-user', fullname: 'Example' })).toBe(
-      'example-user',
-    );
+describe('account overviews', () => {
+  it('reads the name from the key of its kind, and requires it', () => {
+    expect(OrganizationNameSchema.parse({ name: 'Qwen', fullname: 'Qwen Team' })).toEqual({
+      name: 'Qwen',
+    });
+    expect(UserNameSchema.parse({ user: 'example-user', fullname: 'Example' })).toEqual({
+      name: 'example-user',
+    });
     expect(OrganizationNameSchema.safeParse({ user: 'a' }).success).toBe(false);
     expect(UserNameSchema.safeParse({ name: 'a' }).success).toBe(false);
   });
+
+  it('reads non-negative integer repository counts on organizations and users', () => {
+    expect(
+      OrganizationNameSchema.parse({
+        name: 'example-org',
+        fullname: 'Example Org',
+        numModels: 0,
+        numDatasets: 0,
+        numSpaces: 1,
+        numFollowers: 89,
+      }),
+    ).toEqual({ name: 'example-org', numModels: 0, numDatasets: 0, numSpaces: 1 });
+    expect(
+      UserNameSchema.parse({
+        user: 'example-user',
+        type: 'user',
+        numModels: 54,
+        numDatasets: 29,
+        numSpaces: 0,
+      }),
+    ).toEqual({ name: 'example-user', numModels: 54, numDatasets: 29, numSpaces: 0 });
+  });
+
+  it.each([null, undefined, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '0', false, {}, []])(
+    'reads malformed count %j as absent without failing the overview',
+    (odd) => {
+      const org = OrganizationNameSchema.parse({
+        name: 'example-org',
+        numModels: odd,
+        numDatasets: 3,
+        numSpaces: odd,
+      });
+      expect(org).toEqual({ name: 'example-org', numDatasets: 3 });
+      const user = UserNameSchema.parse({
+        user: 'example-user',
+        numModels: odd,
+        numDatasets: odd,
+        numSpaces: 0,
+      });
+      expect(user).toEqual({ name: 'example-user', numSpaces: 0 });
+    },
+  );
 });
 
 describe('FolderSizeSchema', () => {

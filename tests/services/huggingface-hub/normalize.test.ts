@@ -822,6 +822,172 @@ describe('Space records', () => {
       expect(record).not.toHaveProperty(absent);
     }
   });
+
+  it.each(['CONFIG_ERROR', 'RUNTIME_ERROR', 'BUILD_ERROR', 'PAUSED', 'RUNNING', undefined])(
+    'keeps runtime_error regardless of runtime_stage (%j)',
+    (stage) => {
+      const record = spaceRecord({
+        sdk: 'static',
+        runtime: { stage, errorMessage: 'Flagged as abusive' },
+      });
+      expect(record.runtime_error).toBe('Flagged as abusive');
+      expect(
+        spaceRow({ runtime: { stage, errorMessage: 'Flagged as abusive' } }),
+      ).not.toHaveProperty('runtime_error');
+    },
+  );
+
+  it.each<[string, string, string]>([
+    [
+      'CSI SGR bold and reset',
+      'Weights only load failed, \u001b[1mdo those steps only if you trust the source\u001b[0m.\n',
+      'Weights only load failed, do those steps only if you trust the source.\n',
+    ],
+    [
+      'CSI cursor-up and bare CR from tqdm',
+      'Exit code: 1.\n\rfile: 0%\u001b[A\rfile: 100%\r\nImportError\r',
+      'Exit code: 1.\n\nfile: 0%\nfile: 100%\nImportError\n',
+    ],
+    ['CSI private mode and 8-bit CSI', '\u001b[?25l\u009b31mfailed\u009b0m\u001b[?25h', 'failed'],
+    [
+      'OSC BEL title with spaces and OSC ST hyperlink',
+      '\u001b]0;build log\u0007See \u001b]8;;https://example.com\u001b\\docs\u001b]8;;\u001b\\.',
+      'See docs.',
+    ],
+    [
+      'DCS, nF charset, and 2-byte ESC sequences',
+      '\u001bP1$r\u001b\\\u001b(B\u001bMclean',
+      'clean',
+    ],
+    ['unclosed CSI opener', 'before\u001b[123', 'before'],
+    ['unclosed OSC opener', 'before\u001b]0;unclosed', 'before'],
+    ['nested VT openers before text', '\u001b[\u001b[1mhi\u001b[0m', 'hi'],
+  ])(
+    'strips VT escapes and normalizes line endings in runtime_error: %s',
+    (_case, raw, expected) => {
+      const record = spaceRecord({ runtime: { stage: 'RUNTIME_ERROR', errorMessage: raw } });
+      expect(record.runtime_error).toBe(expected);
+      expect(record.runtime_error).not.toContain('\u001b');
+      expect(record.runtime_error).not.toContain('\r');
+    },
+  );
+
+  it.each<[string, unknown]>([
+    ['absent', undefined],
+    ['null', null],
+    ['empty string', ''],
+    ['whitespace only', '  \r\n\t \r '],
+    ['ANSI only', '\u001b[1m\u001b[0m'],
+    ['ANSI around whitespace', '\u001b[31m \r\n\t \u001b[0m'],
+    ['unclosed OSC only', '\u001b]0;unclosed'],
+    ['malformed non-string', 42],
+  ])('omits runtime_error when errorMessage is %s', (_case, errorMessage) => {
+    expect(spaceRecord({ runtime: { stage: 'RUNTIME_ERROR', errorMessage } })).not.toHaveProperty(
+      'runtime_error',
+    );
+  });
+
+  it('maps Space volumes without configuredByUserId and keeps search rows unchanged', () => {
+    const runtime = {
+      stage: 'RUNNING',
+      volumes: [
+        {
+          type: 'bucket',
+          source: 'example-org/space-storage',
+          mountPath: '/data',
+          readOnly: false,
+          configuredByUserId: '624bebf604abc7ebb01789af',
+        },
+        {
+          type: 'bucket',
+          source: 'example-org/core-bucket',
+          mountPath: '/app/core',
+          readOnly: true,
+          configuredByUserId: '69fef44dc1ba6482e331bb53',
+        },
+        {
+          type: 'model',
+          source: 'example-org/weights',
+          mountPath: '/weights',
+          revision: 'v2.0',
+        },
+        {
+          type: 'dataset',
+          source: 'example-org/corpus',
+          mountPath: '/corpus',
+          readOnly: 'invalid',
+          revision: '  ',
+        },
+      ],
+    };
+    const record = spaceRecord({ runtime });
+    expect(record.volumes).toStrictEqual([
+      {
+        type: 'bucket',
+        source: 'example-org/space-storage',
+        mount_path: '/data',
+        read_only: false,
+      },
+      {
+        type: 'bucket',
+        source: 'example-org/core-bucket',
+        mount_path: '/app/core',
+        read_only: true,
+      },
+      {
+        type: 'model',
+        source: 'example-org/weights',
+        mount_path: '/weights',
+        revision: 'v2.0',
+      },
+      {
+        type: 'dataset',
+        source: 'example-org/corpus',
+        mount_path: '/corpus',
+      },
+    ]);
+    expect(JSON.stringify(record)).not.toContain('configuredByUserId');
+    expect(spaceRow({ runtime })).not.toHaveProperty('volumes');
+  });
+
+  it.each<[string, unknown]>([
+    ['absent', undefined],
+    ['null', null],
+    ['empty list', []],
+    ['non-array', 'bucket'],
+    ['only malformed entries', [null, { type: '', source: 'a/b', mountPath: '/data' }]],
+  ])('omits volumes when runtime.volumes is %s', (_case, volumes) => {
+    expect(spaceRecord({ runtime: { stage: 'RUNNING', volumes } })).not.toHaveProperty('volumes');
+    expect(spaceRow({ runtime: { stage: 'RUNNING', volumes } }).runtime_stage).toBe('RUNNING');
+  });
+
+  it.each<[string, (n: number) => string]>([
+    ['unclosed CSI openers', (n) => `x${'\u001b['.repeat(n)}`],
+    ['unclosed CSI parameters', (n) => `x\u001b[${'1;'.repeat(n)}`],
+    ['repeated OSC prefixes', (n) => `x${'\u001b]0;a'.repeat(n)}`],
+    ['nested VT openers', (n) => `x${'\u001b[\u001b]0;a\u001bP'.repeat(n)}`],
+    ['line breaks with spaces', (n) => `${'  \r\n'.repeat(n)}x`],
+    ['long section prefix before newline', (n) => `${'§1 x'.repeat(n)}\ny`],
+  ])('sanitizes runtime_error in linear time: %s', { timeout: 0 }, (_case, build) => {
+    const cpuMs = (size: number) => {
+      const errorMessage = build(size);
+      const runs: number[] = [];
+      for (let run = 0; run < 5; run += 1) {
+        const before = process.threadCpuUsage();
+        const record = spaceRecord({ runtime: { stage: 'RUNTIME_ERROR', errorMessage } });
+        const { system, user } = process.threadCpuUsage(before);
+        expect(record.runtime_error).toBeDefined();
+        expect(record.runtime_error).not.toContain('\u001b');
+        expect(record.runtime_error).not.toContain('\r');
+        runs.push((system + user) / 1_000);
+      }
+      return Math.min(...runs);
+    };
+    const first = cpuMs(5_000);
+    let last = first;
+    for (let size = 10_000; size <= 320_000; size *= 2) last = cpuMs(size);
+    expect(last / Math.max(first, 0.1)).toBeLessThan(256);
+  });
 });
 
 describe('unlisted_card_keys', () => {

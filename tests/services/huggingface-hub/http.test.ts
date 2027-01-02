@@ -1570,4 +1570,491 @@ describe('the dataset viewer, a second host', () => {
     expect(logged).not.toHaveBeenCalled();
     logged.mockRestore();
   });
+
+  describe('isolated viewer-query lane (/search and /filter)', () => {
+    const FILTER: HubRequest = {
+      operation: 'dataset row filter',
+      quota: 'viewer-query',
+      segments: ['filter'],
+      query: [
+        ['dataset', 'example-org/example-data'],
+        ['config', 'default'],
+        ['split', 'train'],
+        ['where', '"category"=\'closed_qa\''],
+      ],
+    };
+    const FILTER_URL = 'https://datasets-server.huggingface.co/filter';
+
+    it('uses datasets-server without HF_TOKEN and never checks the token', async () => {
+      hub.on(FILTER_URL, Response.json([]));
+      await send(client(FAKE_TOKEN), FILTER, asPage);
+      expect(hub.requests).toHaveLength(1);
+      expect(hub.requests[0]?.url).toContain(FILTER_URL);
+      expect(hub.requests[0]?.authorization).toBeUndefined();
+      expect(hub.requests[0]?.headers.get('accept')).toBe('application/json');
+    });
+
+    it('runs one bounded 25-second attempt with no timeout retry', async () => {
+      hub.on(FILTER_URL, hang);
+      const rejection = rejectionOf(send(client(), FILTER, asText));
+      await vi.advanceTimersByTimeAsync(24_999);
+      expect(hub.requests).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      const error = await rejection;
+      expect(error).toMatchObject({ code: JsonRpcErrorCode.Timeout });
+      expect((error as McpError).message).toContain('25 seconds');
+      expect(hub.requests).toHaveLength(1);
+    });
+
+    it('does not retry a 503 without code or a network error', async () => {
+      hub.on(FILTER_URL, respond(503));
+      const statusError = await failureOf(send(client(), FILTER, asText));
+      expect(statusError.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+      expect(hub.requests).toHaveLength(1);
+
+      hub.on(FILTER_URL, unreachable);
+      const netError = await failureOf(send(client(), FILTER, asText));
+      expect(netError.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+      expect(hub.requests).toHaveLength(2);
+    });
+
+    it('maps 422 InvalidParameter and 503 ResponseNotReady to viewer_refused in one request', async () => {
+      for (const entry of [
+        viewer.refused.invalidWhereSyntax,
+        viewer.refused.invalidWhereColumn,
+        viewer.refused.indexLoading,
+      ]) {
+        hub.on(
+          FILTER_URL,
+          Response.json(entry.body, { headers: entry.headers, status: entry.status }),
+        );
+        const error = await failureOf(send(client(), FILTER, asText));
+        expect(error.data).toEqual({
+          reason: 'viewer_refused',
+          retryable: false,
+          viewerCode: entry.headers['x-error-code'],
+        });
+      }
+      expect(hub.requests).toHaveLength(3);
+    });
+
+    it('caps concurrency at 2 without starving dataset-viewer (/size, /info, /rows)', async () => {
+      const http = client();
+      const holding = new AbortController();
+      hub.on(FILTER_URL, hang, hang);
+      const held = Promise.allSettled([
+        send(http, FILTER, asText, holding.signal),
+        send(http, FILTER, asText, holding.signal),
+      ]);
+      const third = rejectionOf(send(http, FILTER, asText));
+      await settle();
+      expect(hub.requests).toHaveLength(2);
+
+      // Plain viewer reads stay completely unblocked while both query slots are saturated.
+      hub.on(SIZE_URL, ok);
+      expect(await send(http, SIZE, asText)).toBe('ok');
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(await third).toMatchObject({
+        code: JsonRpcErrorCode.RateLimited,
+        data: { reason: 'rate_limited', retryAfter: 10 },
+      });
+      holding.abort();
+      await held;
+      expect(hub.requests).toHaveLength(3);
+    });
+
+    it('isolates 429 cooldowns between viewer-query, viewer, and api', async () => {
+      const http = client();
+      hub.on(FILTER_URL, respond(429, { 'retry-after': '120' }));
+      expect(await failureOf(send(http, FILTER, asText))).toMatchObject({
+        code: JsonRpcErrorCode.RateLimited,
+        data: { reason: 'rate_limited', retryAfter: 120 },
+      });
+
+      // viewer-query gate is closed, while viewer and api stay open.
+      expect(await rejectionOf(send(http, FILTER, asText))).toMatchObject({
+        code: JsonRpcErrorCode.RateLimited,
+        data: { reason: 'rate_limited' },
+      });
+      hub.on(SIZE_URL, ok);
+      hub.on(RECORD_PATH, ok);
+      expect(await send(http, SIZE, asText)).toBe('ok');
+      expect(await send(http, RECORD, asText)).toBe('ok');
+      expect(hub.requests).toHaveLength(3);
+    });
+
+    it('leaves viewer-query open when dataset-viewer receives a 429', async () => {
+      const http = client();
+      hub.on(SIZE_URL, respond(429, { 'retry-after': '120' }));
+      await failureOf(send(http, SIZE, asText));
+      hub.on(FILTER_URL, ok);
+      expect(await send(http, FILTER, asText)).toBe('ok');
+    });
+
+    it('propagates caller cancellation immediately', async () => {
+      const caller = new AbortController();
+      hub.on(FILTER_URL, hang);
+      const rejection = rejectionOf(send(client(), FILTER, asText, caller.signal));
+      await settle();
+      caller.abort(new Error('caller cancelled'));
+      expect(await rejection).toMatchObject({ code: JsonRpcErrorCode.RequestCancelled });
+      expect(hub.requests).toHaveLength(1);
+    });
+  });
+});
+
+describe('storage redirects on file reads', () => {
+  const COMMIT = 'f2c8dc763ffb71835f6d1a05b76cd4e67351c2a9';
+  const SHA256 = 'd1e264882b17618db4f4a00b6f87f48134222bc5c15eefb3d46aae9519e89d11';
+  const RESOLVE_PATH = `/datasets/example-org/economic-data/resolve/${COMMIT}/data.csv`;
+  const RESOLVE: HubRequest = {
+    allowStorageRedirect: true,
+    operation: 'file read',
+    quota: 'files',
+    segments: ['datasets', 'example-org', 'economic-data', 'resolve', COMMIT, 'data.csv'],
+    target: {
+      path: 'data.csv',
+      repo: { type: 'dataset', id: 'example-org/economic-data' },
+      revision: COMMIT,
+    },
+  };
+  const STORAGE_BASE =
+    'https://us.aws.cdn.hf.co/xet-bridge-us/67a404bc8c6d42c5ec097433/3864be6a21188144ffa99049e1c86192f31c7cd524c879c739988fca9c297d4a';
+  const SIGNED_URL = `${STORAGE_BASE}?response-content-type=text%2Fcsv%3B+charset%3Dutf-8&Expires=1798868013&Signature=fake`;
+
+  const storageRedirect = (
+    location = SIGNED_URL,
+    extraHeaders: Record<string, string> = {},
+  ): Response =>
+    respond(
+      302,
+      {
+        location,
+        'x-repo-commit': COMMIT,
+        'x-linked-size': '197',
+        'x-linked-etag': `"${SHA256}"`,
+        ...extraHeaders,
+      },
+      `Found. Redirecting to ${location}`,
+    );
+
+  const storageOk = (body = 'interaction_type,pct\ndirective,22.5\n'): Response =>
+    new Response(body, {
+      status: 200,
+      headers: { 'content-type': 'text/csv; charset=utf-8', 'x-hf-cdn-pop': 'aws-us-west-2' },
+    });
+
+  it.each([
+    ['us.aws.cdn.hf.co', SIGNED_URL, STORAGE_BASE],
+    [
+      'cas-bridge.xethub.hf.co',
+      'https://cas-bridge.xethub.hf.co/blob/abc?sig=1',
+      'https://cas-bridge.xethub.hf.co/blob/abc',
+    ],
+    ['cdn-lfs.hf.co', 'https://cdn-lfs.hf.co/repos/abc', 'https://cdn-lfs.hf.co/repos/abc'],
+    [
+      'explicit default port 443',
+      'https://us.aws.cdn.hf.co:443/xet-bridge-us/blob',
+      'https://us.aws.cdn.hf.co/xet-bridge-us/blob',
+    ],
+  ])(
+    'follows a redirect to %s on opted-in file reads and preserves hubCommit',
+    async (_case, location, matchUrl) => {
+      hub.on(RESOLVE_PATH, storageRedirect(location));
+      hub.on(matchUrl, storageOk());
+      const seen = await send(client(), RESOLVE, {
+        read: ({ body, hubCommit, url }) => ({
+          body: new TextDecoder().decode(body),
+          hubCommit,
+          host: url.host,
+        }),
+      });
+      expect(seen).toEqual({
+        body: 'interaction_type,pct\ndirective,22.5\n',
+        hubCommit: COMMIT,
+        host: new URL(matchUrl).host,
+      });
+      expect(hub.requests).toHaveLength(2);
+    },
+  );
+
+  it('keeps x-repo-commit and hubUrl from the last huggingface.co hop through a same-origin redirect', async () => {
+    const renamedHop = '/datasets/new-org/economic-data/resolve/main/data.csv';
+    hub.on(RESOLVE_PATH, respond(307, { location: renamedHop, 'x-repo-commit': 'older-commit' }));
+    hub.on(renamedHop, storageRedirect(SIGNED_URL, { 'x-repo-commit': COMMIT }));
+    hub.on(STORAGE_BASE, storageOk('ok'));
+    const seen = await send(client(), RESOLVE, {
+      read: (answer) => ({ hubCommit: answer.hubCommit, hubUrl: answer.hubUrl?.pathname }),
+    });
+    expect(seen).toEqual({ hubCommit: COMMIT, hubUrl: renamedHop });
+    expect(hub.requests).toHaveLength(3);
+  });
+
+  it('refuses https://*.hf.co redirects when allowStorageRedirect is not set', async () => {
+    hub.on(FILE_PATH, storageRedirect());
+    const error = await failureOf(send(client(), FILE, asText));
+    expect(error.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+    expect(error.data).toEqual({ retryable: false });
+    expect(hub.requests).toHaveLength(1);
+  });
+
+  it('refuses https://*.hf.co redirects on API requests even if allowStorageRedirect is set', async () => {
+    hub.on(RECORD_PATH, storageRedirect());
+    const error = await failureOf(
+      send(client(), { ...RECORD, allowStorageRedirect: true }, asText),
+    );
+    expect(error.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+    expect(error.data).toEqual({ retryable: false });
+    expect(hub.requests).toHaveLength(1);
+  });
+
+  it.each([
+    ['bare apex hf.co', 'https://hf.co/xet-bridge-us/blob'],
+    ['leading dot .hf.co', 'https://.hf.co/xet-bridge-us/blob'],
+    ['empty label a..hf.co', 'https://a..hf.co/xet-bridge-us/blob'],
+    ['suffix lookalike evilhf.co', 'https://evilhf.co/xet-bridge-us/blob'],
+    ['host prefix attack', 'https://us.aws.cdn.hf.co.evil.example/blob'],
+    ['trailing dot', 'https://us.aws.cdn.hf.co./blob'],
+    ['plain HTTP', 'http://us.aws.cdn.hf.co/blob'],
+    ['non-default port', 'https://us.aws.cdn.hf.co:8443/blob'],
+    ['username userinfo', 'https://user@us.aws.cdn.hf.co/blob'],
+    ['username and password userinfo', 'https://user:pass@us.aws.cdn.hf.co/blob'],
+    ['password-only userinfo', 'https://:pass@us.aws.cdn.hf.co/blob'],
+    ['subdomain of huggingface.co', 'https://cdn.huggingface.co/blob'],
+    ['unrelated host', 'https://elsewhere.example/blob'],
+  ])('refuses storage redirect to %s without sending a request there', async (_case, location) => {
+    hub.on(RESOLVE_PATH, storageRedirect(location));
+    const error = await failureOf(send(client(), RESOLVE, asText));
+    expect(error.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+    expect(error.data).toEqual({ retryable: false });
+    expect(hub.requests.map(({ url }) => url)).toEqual([`https://huggingface.co${RESOLVE_PATH}`]);
+  });
+
+  it.each([
+    ['absolute URL', 'https://huggingface.co/api/models'],
+    ['protocol-relative URL', '//huggingface.co/api/models'],
+  ])('refuses bouncing back from storage to huggingface.co (%s)', async (_case, location) => {
+    hub.on(RESOLVE_PATH, storageRedirect());
+    hub.on(STORAGE_BASE, respond(302, { location }));
+    const error = await failureOf(send(client(), RESOLVE, asText));
+    expect(error.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+    expect(error.data).toEqual({ retryable: false });
+    expect(hub.requests).toHaveLength(2);
+  });
+
+  it('allows storage-to-storage redirects up to five total hops and rejects a sixth', async () => {
+    const secondStorage = 'https://eu.aws.cdn.hf.co/xet-bridge-eu/blob';
+    hub.on(RESOLVE_PATH, storageRedirect());
+    hub.on(STORAGE_BASE, respond(302, { location: secondStorage }));
+    hub.on(secondStorage, storageOk('from-eu'));
+    expect(await send(client(), RESOLVE, asText)).toBe('from-eu');
+    expect(hub.requests).toHaveLength(3);
+
+    hub.on(RESOLVE_PATH, storageRedirect());
+    hub.on(STORAGE_BASE, ...times(5, respond(302, { location: SIGNED_URL })));
+    const error = await failureOf(send(client(), RESOLVE, asText));
+    expect(error.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+    expect(error.data).toEqual({ retryable: false });
+    expect(hub.requests).toHaveLength(9);
+  });
+
+  it('never checks or sends HF_TOKEN on a storage-redirected file read', async () => {
+    const http = client(FAKE_TOKEN);
+    hub.on(WHOAMI, Response.json(UNPRIVILEGED_IDENTITY));
+    hub.on(SEARCH_PATH, Response.json([]));
+    await send(http, SEARCH, asPage);
+
+    hub.on(RESOLVE_PATH, storageRedirect());
+    hub.on(STORAGE_BASE, storageOk('csv'));
+    expect(await send(http, RESOLVE, asText)).toBe('csv');
+    expect(
+      hub.requests.slice(2).map(({ authorization, url }) => [new URL(url).host, authorization]),
+    ).toEqual([
+      ['huggingface.co', undefined],
+      ['us.aws.cdn.hf.co', undefined],
+    ]);
+  });
+
+  it('refuses a storage redirect if a reader would carry HF_TOKEN', async () => {
+    const http = client(FAKE_TOKEN);
+    hub.on(WHOAMI, Response.json(UNPRIVILEGED_IDENTITY));
+    hub.on(RESOLVE_PATH, storageRedirect());
+    const error = await failureOf(send(http, RESOLVE, { read: () => [], repositories: () => [] }));
+    expect(error.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+    expect(error.data).toEqual({ retryable: false });
+    expect(hub.requests.map(({ url }) => new URL(url).host)).toEqual([
+      'huggingface.co',
+      'huggingface.co',
+    ]);
+  });
+
+  it('stops before fetching storage when x-linked-size exceeds 16 MiB', async () => {
+    hub.on(
+      RESOLVE_PATH,
+      storageRedirect(SIGNED_URL, {
+        'x-linked-size': String(16 * MIB + 1),
+        'x-linked-etag': `"${SHA256}"`,
+      }),
+    );
+    const answer = await send(client(), RESOLVE, { read: (a) => a });
+    expect(answer.tooLarge).toEqual({ sizeBytes: 16 * MIB + 1, sha256: SHA256 });
+    expect(answer.hubCommit).toBe(COMMIT);
+    expect(hub.requests).toHaveLength(1);
+  });
+
+  it('follows storage when x-linked-size is exactly 16 MiB and enforces the 16 MiB stream cap', async () => {
+    hub.on(RESOLVE_PATH, storageRedirect(SIGNED_URL, { 'x-linked-size': String(16 * MIB) }));
+    hub.on(STORAGE_BASE, storageOk('small-exact'));
+    expect(await send(client(), RESOLVE, asText)).toBe('small-exact');
+
+    const cancelled = vi.fn();
+    hub.on(RESOLVE_PATH, storageRedirect(SIGNED_URL, { 'x-linked-size': '100' }));
+    hub.on(
+      STORAGE_BASE,
+      () =>
+        new Response(
+          new ReadableStream({
+            pull(controller) {
+              controller.enqueue(new Uint8Array(MIB));
+            },
+            cancel: cancelled,
+          }),
+        ),
+    );
+    const error = await failureOf(send(client(), RESOLVE, asText));
+    expect(error.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+    expect(error.data).toEqual({ retryable: false });
+    expect(cancelled).toHaveBeenCalledTimes(1);
+    expect(hub.requests).toHaveLength(4);
+  });
+
+  it.each<[string, Response]>([
+    ['400', respond(400)],
+    ['401 without code', respond(401)],
+    ['401 RepoNotFound', respond(401, { 'x-error-code': 'RepoNotFound' })],
+    ['401 GatedRepo', respond(401, { 'x-error-code': 'GatedRepo' })],
+    ['403', respond(403)],
+    ['403 GatedRepo', respond(403, { 'x-error-code': 'GatedRepo' })],
+    ['403 disabled', respond(403, { 'x-error-message': 'Access to this resource is disabled.' })],
+    ['404 without code', respond(404)],
+    ['404 EntryNotFound', respond(404, { 'x-error-code': 'EntryNotFound' })],
+    ['404 RevisionNotFound', respond(404, { 'x-error-code': 'RevisionNotFound' })],
+    ['501', respond(501)],
+  ])(
+    'maps non-transient storage %s to non-retryable ServiceUnavailable without retrying',
+    async (_case, reply) => {
+      hub.on(RESOLVE_PATH, storageRedirect());
+      hub.on(STORAGE_BASE, reply);
+      const error = await failureOf(send(client(), RESOLVE, asText));
+      expect(error.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+      expect(error.data).toEqual({ retryable: false });
+      expect(error.data?.reason).toBeUndefined();
+      expect(hub.requests).toHaveLength(2);
+    },
+  );
+
+  it.each<[string, () => Reply]>([
+    ['408', () => respond(408)],
+    ['429 without headers', () => respond(429)],
+    ['429 with RateLimit resolvers', () => respond(429, { ratelimit: '"resolvers";r=0;t=118' })],
+    ['429 with Retry-After', () => respond(429, { 'retry-after': '60' })],
+    ['500', () => respond(500)],
+    ['502', () => respond(502)],
+    ['503', () => respond(503)],
+    ['504', () => respond(504)],
+    ['network error', () => unreachable],
+  ])(
+    'retries transient storage %s once via a fresh /resolve/ and fails as ServiceUnavailable',
+    async (_case, reply) => {
+      hub.on(RESOLVE_PATH, storageRedirect(), storageRedirect());
+      hub.on(STORAGE_BASE, reply(), reply());
+      const error = await failureOf(send(client(), RESOLVE, asText));
+      expect(error.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+      expect(error.data?.reason).toBeUndefined();
+      expect(hub.requests).toHaveLength(4);
+      expect(hub.requests.map(({ url }) => new URL(url).host)).toEqual([
+        'huggingface.co',
+        'us.aws.cdn.hf.co',
+        'huggingface.co',
+        'us.aws.cdn.hf.co',
+      ]);
+    },
+  );
+
+  it.each<[string, Reply]>([
+    ['storage 429', respond(429, { ratelimit: '"resolvers";r=0;t=118' })],
+    ['storage 503', respond(503)],
+    ['storage attempt timeout', hang],
+    ['storage mid-stream stall', stall],
+    ['storage network error', unreachable],
+  ])('recovers on retry via a fresh /resolve/ signed URL after %s', async (_case, firstFailure) => {
+    const freshStorage = 'https://us.aws.cdn.hf.co/xet-bridge-us/fresh-blob';
+    hub.on(RESOLVE_PATH, storageRedirect(SIGNED_URL), storageRedirect(freshStorage));
+    hub.on(STORAGE_BASE, firstFailure);
+    hub.on(freshStorage, storageOk('recovered'));
+    const answer = send(client(), RESOLVE, asText);
+    await vi.advanceTimersByTimeAsync(16_000);
+    expect(await answer).toBe('recovered');
+    expect(hub.requests.map(({ url }) => url)).toEqual([
+      `https://huggingface.co${RESOLVE_PATH}`,
+      SIGNED_URL,
+      `https://huggingface.co${RESOLVE_PATH}`,
+      freshStorage,
+    ]);
+  });
+
+  it('maps a storage timeout on the final attempt to ServiceUnavailable', async () => {
+    hub.on(RESOLVE_PATH, storageRedirect(), storageRedirect());
+    hub.on(STORAGE_BASE, respond(503), hang);
+    const error = await failureOf(send(client(), RESOLVE, asText));
+    expect(error.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+    expect(error.data?.reason).toBeUndefined();
+    expect(hub.requests).toHaveLength(4);
+  });
+
+  it('does not close the hub-files pacer cooldown on a storage 429', async () => {
+    const http = client();
+    hub.on(RESOLVE_PATH, storageRedirect(), storageRedirect());
+    hub.on(
+      STORAGE_BASE,
+      respond(429, { ratelimit: '"resolvers";r=0;t=118', 'retry-after': '118' }),
+      respond(429, { ratelimit: '"resolvers";r=0;t=118', 'retry-after': '118' }),
+    );
+    const error = await failureOf(send(http, RESOLVE, asText));
+    expect(error.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+    expect(error.data?.reason).toBeUndefined();
+
+    // hub-files pacer must still be open immediately after storage 429.
+    hub.on(FILE_PATH, ok);
+    expect(await send(http, FILE, asText)).toBe('ok');
+  });
+
+  it('still closes the hub-files pacer on a Hub /resolve/ 429', async () => {
+    const http = client();
+    hub.on(RESOLVE_PATH, respond(429, { ratelimit: '"resolvers";r=0;t=118' }));
+    const first = rejectionOf(send(http, RESOLVE, asText));
+    await settle();
+    expect(await first).toMatchObject({
+      code: JsonRpcErrorCode.RateLimited,
+      data: { reason: 'rate_limited', retryAfter: 118 },
+    });
+    // Nothing scripted for FILE_PATH: if the pacer were open, sending it would fail the test.
+    expect(await rejectionOf(send(http, FILE, asText))).toMatchObject({
+      code: JsonRpcErrorCode.RateLimited,
+      data: { reason: 'rate_limited', retryAfter: 118 },
+    });
+  });
+
+  it('propagates caller cancellation during a storage fetch without retrying', async () => {
+    const caller = new AbortController();
+    hub.on(RESOLVE_PATH, storageRedirect());
+    hub.on(STORAGE_BASE, hang);
+    const rejection = rejectionOf(send(client(), RESOLVE, asText, caller.signal));
+    await settle();
+    caller.abort(new Error('caller cancelled'));
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await rejection).toMatchObject({ code: JsonRpcErrorCode.RequestCancelled });
+    expect(hub.requests).toHaveLength(2);
+  });
 });

@@ -54,6 +54,8 @@ const RECOVERY = {
   path_not_found: 'List the parent folder with hfhub_list_files, then pass one of its file paths.',
   not_text:
     'Choose a text file from hfhub_list_files. For this one, that tool gives the size, download_base_url, and, when the file is stored in LFS, the SHA-256.',
+  file_too_large:
+    'Choose a file of at most 16 MiB from hfhub_list_files. For this one, that tool gives the size, download_base_url, and, when the file is stored in LFS, the SHA-256.',
   rate_limited:
     'Wait the number of seconds in retryAfter, then call hfhub_read_file again with the same arguments.',
 } as const;
@@ -69,6 +71,7 @@ const CODES: Record<Reason, JsonRpcErrorCode> = {
   invalid_path: JsonRpcErrorCode.ValidationError,
   path_not_found: JsonRpcErrorCode.NotFound,
   not_text: JsonRpcErrorCode.ValidationError,
+  file_too_large: JsonRpcErrorCode.ValidationError,
   rate_limited: JsonRpcErrorCode.RateLimited,
 };
 
@@ -139,7 +142,7 @@ describe('definition', () => {
       name: 'hfhub_read_file',
       title: 'Read repository file',
       description:
-        "Read one text file of a public model, dataset, or Space on the Hugging Face Hub at a branch, tag, or commit: a license, config.json, requirements.txt, source code, or a changelog. A file longer than max_chars comes back in parts, and next_offset says where the next one starts. Binary files and files stored in LFS, such as weights, are refused. hfhub_read_card splits a README by heading; this tool returns any text file, README.md included, by character position. In a gated repository only README.md can be read. The text is written by the repository's authors.",
+        "Read one text file of a public model, dataset, or Space on the Hugging Face Hub at a branch, tag, or commit: a license, config.json, requirements.txt, source code, CSV, JSONL, or tokenizer.json. Text files stored in LFS are readable up to 16 MiB; files over 16 MiB and binary files are refused. A file longer than max_chars comes back in parts, and next_offset says where the next one starts. hfhub_read_card splits a README by heading; this tool returns any text file, README.md included, by character position. In a gated repository only README.md can be read. The text is written by the repository's authors.",
       annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     });
   });
@@ -504,26 +507,133 @@ describe('parts', () => {
   });
 });
 
-describe('files that are not text', () => {
-  const SHA256 = '53aa51172d142c89d9012cce15ae4d6cc0ca6895895114379cacb4fab128d9db';
-  const POINTER = `version https://git-lfs.github.com/spec/v1\noid sha256:${SHA256}\nsize 90868376\n`;
+describe('files stored in LFS and files that are not text', () => {
+  const SHA256 = 'd1e264882b17618db4f4a00b6f87f48134222bc5c15eefb3d46aae9519e89d11';
+  const pointer = (size: number, sha256 = SHA256) =>
+    `version https://git-lfs.github.com/spec/v1\noid sha256:${sha256}\nsize ${size}\n`;
+  const STORAGE_BASE =
+    'https://us.aws.cdn.hf.co/xet-bridge-us/67a404bc8c6d42c5ec097433/3864be6a21188144ffa99049e1c86192f31c7cd524c879c739988fca9c297d4a';
+  const storageRedirect = (
+    location = `${STORAGE_BASE}?response-content-type=text%2Fcsv%3B+charset%3Dutf-8&Expires=1798868013&Signature=fake`,
+    headers: Record<string, string> = {},
+  ) =>
+    new Response(null, {
+      status: 302,
+      headers: { location, 'x-repo-commit': COMMIT, ...headers },
+    });
+
+  it('reads an LFS text file up to 16 MiB, normalizes CRLF, and caches follow-up parts', async () => {
+    const csv = 'interaction_type,pct\r\ndirective,22.56\r\nfeedback loop,12.04\r\n';
+    const csvBytes = new TextEncoder().encode(csv).byteLength;
+    hub.answer(`${RAW}/data/metrics.csv`, file(pointer(csvBytes)));
+    hub.answer(
+      `/example-org/example-model/resolve/${COMMIT}/data/metrics.csv`,
+      storageRedirect(undefined, { 'x-linked-size': String(csvBytes) }),
+    );
+    hub.answer(
+      STORAGE_BASE,
+      new Response(csv, { headers: { 'content-type': 'text/csv; charset=utf-8' } }),
+    );
+
+    const first = await read({ path: 'data/metrics.csv', max_chars: 21 });
+    expect(first).toStrictEqual({
+      ...REPO,
+      revision: 'main',
+      path: 'data/metrics.csv',
+      commit: COMMIT,
+      total_chars: 57,
+      offset: 0,
+      text: 'interaction_type,pct\n',
+      next_offset: 21,
+      notice: `Characters 0 to 21 of 57. For the next part, call hfhub_read_file with the same path, revision set to ${COMMIT}, and offset set to 21.`,
+    });
+    const second = await read({ path: 'data/metrics.csv', offset: 21 });
+    expect(second.text).toBe('directive,22.56\nfeedback loop,12.04\n');
+    expect(hub.requests()).toHaveLength(3);
+  });
+
+  it('reads an LFS text file in a renamed repository, preserving requested_id and commit', async () => {
+    const body = '{"model_type":"gpt2"}\n';
+    hub.answer(
+      '/gpt2/raw/main/tokenizer.json',
+      redirectTo('/openai-community/gpt2/raw/main/tokenizer.json'),
+    );
+    hub.answer('/openai-community/gpt2/raw/main/tokenizer.json', file(pointer(body.length)));
+    hub.answer(`/openai-community/gpt2/resolve/${COMMIT}/tokenizer.json`, storageRedirect());
+    hub.answer(STORAGE_BASE, new Response(body));
+
+    expect(await read({ repo_id: 'gpt2', path: 'tokenizer.json' })).toMatchObject({
+      repo_id: 'openai-community/gpt2',
+      requested_id: 'gpt2',
+      commit: COMMIT,
+      text: body,
+    });
+    expect(hub.requests()).toHaveLength(4);
+  });
+
+  it('returns literal LFS pointer text stored inside LFS without looping', async () => {
+    const literal = pointer(42, 'bb'.repeat(32));
+    hub.answer(`${RAW}/example-pointer.txt`, file(pointer(literal.length)));
+    hub.answer(
+      `/example-org/example-model/resolve/${COMMIT}/example-pointer.txt`,
+      storageRedirect(),
+    );
+    hub.answer(STORAGE_BASE, new Response(literal));
+
+    expect((await read({ path: 'example-pointer.txt' })).text).toBe(literal);
+    expect(hub.requests()).toHaveLength(3);
+  });
+
+  it('refuses a binary file stored in LFS with not_text and the resolved byte size', async () => {
+    const binary = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x00, 0x00, 0xff]);
+    hub.answer(`${RAW}/pytorch_model.bin`, file(pointer(binary.byteLength)));
+    hub.answer(`/example-org/example-model/resolve/${COMMIT}/pytorch_model.bin`, storageRedirect());
+    hub.answer(
+      STORAGE_BASE,
+      new Response(binary, { headers: { 'content-type': 'application/octet-stream' } }),
+    );
+
+    const failure = await failTool(readFile, { ...REPO, path: 'pytorch_model.bin' });
+    expectFailure(failure, refused('not_text'));
+    for (const surface of [failure.message, failure.text]) {
+      expect(surface).toContain('binary');
+      expect(surface).toContain(`${binary.byteLength} bytes`);
+    }
+    expect(hub.requests()).toHaveLength(3);
+  });
 
   it.each([
-    ['a pointer', POINTER],
-    ['a pointer without a final line break', POINTER.trimEnd()],
+    ['a pointer', pointer(548_105_171)],
+    ['a pointer without a final line break', pointer(548_105_171).trimEnd()],
+    ['one byte over 16 MiB', pointer(16 * MIB + 1)],
   ])(
-    'are refused when stored in LFS, with the size and hash of the real file: %s',
-    async (_case, pointer) => {
-      hub.answer(`${RAW}/onnx/model.onnx`, file(pointer));
-      const failure = await failTool(readFile, { ...REPO, path: 'onnx/model.onnx' });
-      expectFailure(failure, refused('not_text'));
+    'refuses an LFS file over 16 MiB in one request with file_too_large: %s',
+    async (_case, rawPointer) => {
+      const size = /size (\d+)/.exec(rawPointer)?.[1] ?? '';
+      hub.answer(`${RAW}/onnx/model.safetensors`, file(rawPointer));
+      const failure = await failTool(readFile, { ...REPO, path: 'onnx/model.safetensors' });
+      expectFailure(failure, refused('file_too_large'));
       for (const surface of [failure.message, failure.text]) {
-        expect(surface).toContain('LFS');
-        expect(surface).toContain('90868376');
+        expect(surface).toContain(size);
         expect(surface).toContain(SHA256);
+        expect(surface).toContain('16 MiB');
       }
+      expect(hub.requests()).toHaveLength(1);
     },
   );
+
+  it('maps a storage-host 403 or 404 to ServiceUnavailable rather than a repo or path reason', async () => {
+    hub.answer(`${RAW}/data.csv`, file(pointer(10)));
+    hub.answer(`/example-org/example-model/resolve/${COMMIT}/data.csv`, storageRedirect());
+    hub.answer(
+      STORAGE_BASE,
+      new Response('Access Denied', { status: 403, headers: { 'x-error-code': 'GatedRepo' } }),
+    );
+    const failure = await failTool(readFile, { ...REPO, path: 'data.csv' });
+    expect(failure.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+    expect(failure.data.reason).toBeUndefined();
+    expect(failure.data.retryable).toBe(false);
+  });
 
   it.each<[string, number[], string]>([
     ['the first bytes of a PNG', [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 'image/png'],
@@ -577,6 +687,24 @@ describe('files too large to read', () => {
     expect(failure.data.retryable).toBe(false);
     expect(failure.text).toMatch(/too large/);
     expect(hub.requests()).toHaveLength(1);
+  });
+  it('fails with non-retryable ServiceUnavailable when a resolved LFS stream exceeds 16 MiB', async () => {
+    const sha256 = 'aa'.repeat(32);
+    const cdnBase = 'https://us.aws.cdn.hf.co/xet-bridge-us/example-repo/oversized';
+    hub.answer(
+      `${RAW}/big.txt`,
+      file(`version https://git-lfs.github.com/spec/v1\noid sha256:${sha256}\nsize 100\n`),
+    );
+    hub.answer(
+      `/example-org/example-model/resolve/${COMMIT}/big.txt`,
+      new Response(null, { status: 302, headers: { location: `${cdnBase}?sig=1` } }),
+    );
+    hub.answer(cdnBase, new Response(stream(16 * MIB + 1)));
+    const failure = await failTool(readFile, { ...REPO, path: 'big.txt', max_chars: 10 });
+    expect(failure.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+    expect(failure.data.retryable).toBe(false);
+    expect(failure.text).toMatch(/too large/);
+    expect(hub.requests()).toHaveLength(3);
   });
 });
 
@@ -645,6 +773,56 @@ describe('gated repositories', () => {
     hub.answer(`${RAW}/README.md`, recorded('gatedFile'));
     hub.answer(`${RESOLVE}/README.md`, recorded(answer));
     expectFailure(await failTool(readFile, { ...REPO, path: 'README.md' }), refused(reason));
+  });
+
+  it('give a gated README stored in LFS via storage redirect and preserve commit', async () => {
+    const cdnBase = 'https://us.aws.cdn.hf.co/xet-bridge-us/gated/readme';
+    hub.answer(`${RAW}/README.md`, recorded('gatedFile'));
+    hub.answer(
+      `${RESOLVE}/README.md`,
+      new Response(null, {
+        status: 302,
+        headers: {
+          location: `${cdnBase}?sig=1`,
+          'x-repo-commit': COMMIT,
+          'x-linked-size': '14',
+        },
+      }),
+    );
+    hub.answer(cdnBase, new Response('# Gated LFS\r\n'));
+    expect(await read({ path: 'README.md' })).toStrictEqual({
+      ...REPO,
+      revision: 'main',
+      path: 'README.md',
+      commit: COMMIT,
+      total_chars: 12,
+      offset: 0,
+      text: '# Gated LFS\n',
+    });
+    expect(hub.requests()).toHaveLength(3);
+  });
+
+  it('refuse a gated README stored in LFS over 16 MiB with file_too_large before hitting storage', async () => {
+    const sha256 = 'ee'.repeat(32);
+    const big = 16 * MIB + 1;
+    hub.answer(`${RAW}/README.md`, recorded('gatedFile'));
+    hub.answer(
+      `${RESOLVE}/README.md`,
+      new Response(null, {
+        status: 302,
+        headers: {
+          location: 'https://us.aws.cdn.hf.co/xet-bridge-us/gated/huge?sig=1',
+          'x-repo-commit': COMMIT,
+          'x-linked-size': String(big),
+          'x-linked-etag': `"${sha256}"`,
+        },
+      }),
+    );
+    const failure = await failTool(readFile, { ...REPO, path: 'README.md' });
+    expectFailure(failure, refused('file_too_large'));
+    expect(failure.text).toContain(String(big));
+    expect(failure.text).toContain(sha256);
+    expect(hub.requests()).toHaveLength(2);
   });
 });
 

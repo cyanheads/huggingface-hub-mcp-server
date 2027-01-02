@@ -16,6 +16,7 @@ import type {
   RepoRef,
   SpaceSearch,
 } from '@/services/huggingface-hub/types.js';
+import viewer from '../../fixtures/huggingface-hub/dataset-viewer.json' with { type: 'json' };
 import errors from '../../fixtures/huggingface-hub/errors.json' with { type: 'json' };
 import evaluationModel from '../../fixtures/huggingface-hub/evaluation-model.json' with {
   type: 'json',
@@ -806,6 +807,71 @@ describe('checkAccount', () => {
     hub.on(USER, reply());
     expect(await rejectionOf(service.checkAccount('example', ctx))).toMatchObject({ code });
   });
+
+  it('keeps repository counts from an organization overview and reuses one lookup across cases', async () => {
+    hub.on(
+      '/api/organizations/ExampleOrg/overview',
+      Response.json({ name: 'ExampleOrg', numModels: 0, numDatasets: 0, numSpaces: 1 }),
+    );
+    const counts = { model: 0, dataset: 0, space: 1 };
+    expect(await service.checkAccount('ExampleOrg', ctx)).toEqual({
+      status: 'exact',
+      sent: 'ExampleOrg',
+      counts,
+    });
+    expect(await service.checkAccount('exampleorg', ctx)).toEqual({
+      status: 'other',
+      sent: 'exampleorg',
+      current: 'ExampleOrg',
+      counts,
+    });
+    expect(await service.checkAccount('ExampleOrg', ctx)).toEqual({
+      status: 'exact',
+      sent: 'ExampleOrg',
+      counts,
+    });
+    expect(hub.requests).toHaveLength(1);
+  });
+
+  it('keeps repository counts from a user overview, across redirects too', async () => {
+    hub.on(ORGANIZATION, recorded('organizationNotFound'));
+    hub.on(USER, redirectTo('/api/users/Example/overview'));
+    hub.on(
+      '/api/users/Example/overview',
+      Response.json({ user: 'Example', numModels: 0, numDatasets: 2, numSpaces: 0 }),
+    );
+    expect(await service.checkAccount('example', ctx)).toEqual({
+      status: 'other',
+      sent: 'example',
+      current: 'Example',
+      counts: { model: 0, dataset: 2, space: 0 },
+    });
+    expect(await service.checkAccount('Example', ctx)).toEqual({
+      status: 'exact',
+      sent: 'Example',
+      counts: { model: 0, dataset: 2, space: 0 },
+    });
+    expect(hub.requests).toHaveLength(3);
+  });
+
+  it('drops absent or malformed counts and omits counts when none are valid', async () => {
+    hub.on(
+      '/api/organizations/partial/overview',
+      Response.json({ name: 'partial', numModels: 0, numDatasets: null, numSpaces: '1' }),
+    );
+    hub.on(
+      '/api/organizations/malformed/overview',
+      Response.json({ name: 'malformed', numModels: -1, numDatasets: 1.5, numSpaces: null }),
+    );
+    expect(await service.checkAccount('partial', ctx)).toEqual({
+      status: 'exact',
+      sent: 'partial',
+      counts: { model: 0 },
+    });
+    const malformed = await service.checkAccount('malformed', ctx);
+    expect(malformed).toEqual({ status: 'exact', sent: 'malformed' });
+    expect(malformed).not.toHaveProperty('counts');
+  });
 });
 
 describe('getSecurityScan', () => {
@@ -1001,20 +1067,219 @@ describe('readTextFile', () => {
     });
   });
 
-  it('says when a body is an LFS pointer or binary', async () => {
+  it('says when a body is binary, and resolves LFS files up to 16 MiB while flagging larger ones', async () => {
     const sha256 = 'ab'.repeat(32);
+    const resolvePath = `/example-org/example-model/resolve/${COMMIT}/config.json`;
+    const cdnUrl =
+      'https://us.aws.cdn.hf.co/xet-bridge-us/example-repo/00112233445566778899aabbccddeeff?Expires=1798868013&Signature=fake';
+    const cdnBase = cdnUrl.split('?')[0] ?? cdnUrl;
+    const csv = 'interaction_type,pct\r\ndirective,22.5\r\n';
+    const csvBytes = new TextEncoder().encode(csv).byteLength;
+
     hub.on(
       path,
+      file(`version https://git-lfs.github.com/spec/v1\noid sha256:${sha256}\nsize ${csvBytes}\n`),
       file(`version https://git-lfs.github.com/spec/v1\noid sha256:${sha256}\nsize 1617824864\n`),
       file(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0])),
     );
-    expect((await read(MODEL, 'config.json')).content).toEqual({
-      kind: 'lfs_pointer',
-      sha256,
+    hub.on(
+      resolvePath,
+      new Response(null, {
+        status: 302,
+        headers: {
+          location: cdnUrl,
+          'x-repo-commit': COMMIT,
+          'x-linked-size': String(csvBytes),
+          'x-linked-etag': `"${sha256}"`,
+        },
+      }),
+    );
+    hub.on(cdnBase, new Response(csv, { headers: { 'content-type': 'text/csv; charset=utf-8' } }));
+
+    // LFS text ≤ 16 MiB resolves via /resolve/<commit>/... -> CDN and caches for 5 min.
+    const lfsText = await read(MODEL, 'config.json');
+    expect(lfsText).toEqual({
+      address: { repo_id: MODEL.id },
+      commit: COMMIT,
+      content: { kind: 'text', text: 'interaction_type,pct\ndirective,22.5\n' },
+      sizeBytes: csvBytes,
+    });
+    expect(await read(MODEL, 'config.json')).toEqual(lfsText);
+    expect(hub.requests).toHaveLength(3);
+
+    // LFS > 16 MiB returns too_large in 1 request without calling /resolve/.
+    vi.advanceTimersByTime(5 * MINUTE_MS);
+    const lfsTooLarge = await read(MODEL, 'config.json');
+    expect(lfsTooLarge).toEqual({
+      address: { repo_id: MODEL.id },
+      commit: COMMIT,
+      content: { kind: 'too_large', sha256, sizeBytes: 1_617_824_864 },
       sizeBytes: 1_617_824_864,
     });
+    expect(hub.requests).toHaveLength(4);
+
+    // Regular binary still returns binary.
     vi.advanceTimersByTime(5 * MINUTE_MS);
     expect((await read(MODEL, 'config.json')).content).toEqual({ kind: 'binary' });
+  });
+
+  it('resolves LFS binary files up to 16 MiB as binary with the resolved byte size', async () => {
+    const sha256 = '9922e8996d0c7e24c7f4e7a5d9c5b7303549f4ee94de0f1138b103014b51be13';
+    const rawPath = '/example-org/example-model/raw/main/pytorch_model.bin';
+    const resolvePath = `/example-org/example-model/resolve/${COMMIT}/pytorch_model.bin`;
+    const cdnBase = 'https://us.aws.cdn.hf.co/xet-bridge-us/example-repo/tiny-bin';
+    const binary = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x00, 0x00, 0xff]);
+    hub.on(
+      rawPath,
+      file(
+        `version https://git-lfs.github.com/spec/v1\noid sha256:${sha256}\nsize ${binary.byteLength}\n`,
+      ),
+    );
+    hub.on(
+      resolvePath,
+      new Response(null, {
+        status: 302,
+        headers: { location: `${cdnBase}?sig=1`, 'x-repo-commit': COMMIT },
+      }),
+    );
+    hub.on(
+      cdnBase,
+      new Response(binary, { headers: { 'content-type': 'application/octet-stream' } }),
+    );
+    const result = await read(MODEL, 'pytorch_model.bin');
+    expect(result).toEqual({
+      address: { repo_id: MODEL.id },
+      commit: COMMIT,
+      content: { kind: 'binary' },
+      sizeBytes: binary.byteLength,
+    });
+    // Cached: second call sends 0 requests.
+    expect(await read(MODEL, 'pytorch_model.bin')).toEqual(result);
+    expect(hub.requests).toHaveLength(3);
+  });
+
+  it('resolves an LFS file in a renamed repository using the current ID and preserves requested_id and commit', async () => {
+    const sha256 = '248dfc3911869ec493c76e65bf2fcf7f615828b0254c12b473182f0f81d3a707';
+    const cdnBase = 'https://us.aws.cdn.hf.co/xet-bridge-us/renamed/vocab';
+    hub.on('/gpt2/raw/main/vocab.txt', redirectTo('/openai-community/gpt2/raw/main/vocab.txt'));
+    hub.on(
+      '/openai-community/gpt2/raw/main/vocab.txt',
+      file(`version https://git-lfs.github.com/spec/v1\noid sha256:${sha256}\nsize 5\n`),
+    );
+    hub.on(
+      `/openai-community/gpt2/resolve/${COMMIT}/vocab.txt`,
+      new Response(null, { status: 302, headers: { location: `${cdnBase}?sig=1` } }),
+    );
+    hub.on(cdnBase, new Response('hello'));
+
+    const result = await read({ type: 'model', id: 'gpt2' }, 'vocab.txt');
+    expect(result).toEqual({
+      address: { repo_id: 'openai-community/gpt2', requested_id: 'gpt2' },
+      commit: COMMIT,
+      content: { kind: 'text', text: 'hello' },
+      sizeBytes: 5,
+    });
+    expect(hub.requests.map(({ url }) => url)).toEqual([
+      'https://huggingface.co/gpt2/raw/main/vocab.txt',
+      'https://huggingface.co/openai-community/gpt2/raw/main/vocab.txt',
+      `https://huggingface.co/openai-community/gpt2/resolve/${COMMIT}/vocab.txt`,
+      `${cdnBase}?sig=1`,
+    ]);
+  });
+
+  it('returns literal LFS pointer text stored inside LFS without recursing', async () => {
+    const outerSha = 'aa'.repeat(32);
+    const innerPointer = `version https://git-lfs.github.com/spec/v1\noid sha256:${'bb'.repeat(32)}\nsize 42\n`;
+    const resolvePath = `/example-org/example-model/resolve/${COMMIT}/sample-pointer.txt`;
+    const cdnBase = 'https://us.aws.cdn.hf.co/xet-bridge-us/example-repo/sample-pointer';
+    hub.on(
+      '/example-org/example-model/raw/main/sample-pointer.txt',
+      file(
+        `version https://git-lfs.github.com/spec/v1\noid sha256:${outerSha}\nsize ${innerPointer.length}\n`,
+      ),
+    );
+    hub.on(
+      resolvePath,
+      new Response(null, { status: 302, headers: { location: `${cdnBase}?sig=1` } }),
+    );
+    hub.on(cdnBase, new Response(innerPointer));
+
+    const result = await read(MODEL, 'sample-pointer.txt');
+    expect(result).toEqual({
+      address: { repo_id: MODEL.id },
+      commit: COMMIT,
+      content: { kind: 'text', text: innerPointer },
+      sizeBytes: innerPointer.length,
+    });
+    expect(hub.requests).toHaveLength(3);
+  });
+
+  it('enforces the 16 MiB boundary on LFS pointers (accepts 16 MiB, rejects 16 MiB + 1)', async () => {
+    const sha256 = 'cc'.repeat(32);
+    const maxBytes = 16 * 1024 * 1024;
+    const exactRaw = '/example-org/example-model/raw/main/exact.txt';
+    const exactResolve = `/example-org/example-model/resolve/${COMMIT}/exact.txt`;
+    const exactCdn = 'https://us.aws.cdn.hf.co/xet-bridge-us/example-repo/exact';
+    hub.on(
+      exactRaw,
+      file(`version https://git-lfs.github.com/spec/v1\noid sha256:${sha256}\nsize ${maxBytes}\n`),
+    );
+    hub.on(
+      exactResolve,
+      new Response(null, { status: 302, headers: { location: `${exactCdn}?sig=1` } }),
+    );
+    hub.on(exactCdn, new Response('a'.repeat(16)));
+    expect((await read(MODEL, 'exact.txt')).content).toEqual({
+      kind: 'text',
+      text: 'a'.repeat(16),
+    });
+
+    const overRaw = '/example-org/example-model/raw/main/over.txt';
+    hub.on(
+      overRaw,
+      file(
+        `version https://git-lfs.github.com/spec/v1\noid sha256:${sha256}\nsize ${maxBytes + 1}\n`,
+      ),
+    );
+    expect((await read(MODEL, 'over.txt')).content).toEqual({
+      kind: 'too_large',
+      sha256,
+      sizeBytes: maxBytes + 1,
+    });
+    expect(hub.requests).toHaveLength(4);
+  });
+
+  it('fails with non-retryable ServiceUnavailable when a resolved LFS stream exceeds 16 MiB', async () => {
+    const sha256 = 'dd'.repeat(32);
+    const rawPath = '/example-org/example-model/raw/main/deceptive.txt';
+    const resolvePath = `/example-org/example-model/resolve/${COMMIT}/deceptive.txt`;
+    const cdnBase = 'https://us.aws.cdn.hf.co/xet-bridge-us/example-repo/deceptive';
+    hub.on(
+      rawPath,
+      file(`version https://git-lfs.github.com/spec/v1\noid sha256:${sha256}\nsize 100\n`),
+    );
+    hub.on(
+      resolvePath,
+      new Response(null, { status: 302, headers: { location: `${cdnBase}?sig=1` } }),
+    );
+    hub.on(cdnBase, () => {
+      let sent = 0;
+      return new Response(
+        new ReadableStream({
+          pull(controller) {
+            if (sent < 16) controller.enqueue(new Uint8Array(1024 * 1024));
+            else if (sent === 16) controller.enqueue(new Uint8Array(1));
+            else controller.close();
+            sent += 1;
+          },
+        }),
+      );
+    });
+    expect(await rejectionOf(read(MODEL, 'deceptive.txt'))).toMatchObject({
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      data: { retryable: false },
+    });
+    expect(hub.requests).toHaveLength(3);
   });
 
   it('keeps a file for 5 minutes, each revision on its own', async () => {
@@ -1156,6 +1421,81 @@ describe('readCard', () => {
         code: JsonRpcErrorCode.Forbidden,
         data: { reason: 'repo_gated' },
       });
+    });
+
+    it('reads a gated README stored in LFS via /resolve/ and preserves x-repo-commit from the Hub hop', async () => {
+      const cdnBase = 'https://us.aws.cdn.hf.co/xet-bridge-us/gated/readme';
+      hub.on(RAW, recorded('gatedFile'));
+      hub.on(
+        RESOLVE,
+        new Response(null, {
+          status: 302,
+          headers: {
+            location: `${cdnBase}?sig=1`,
+            'x-repo-commit': COMMIT,
+            'x-linked-size': '14',
+          },
+        }),
+      );
+      hub.on(cdnBase, new Response('# Gated LFS\r\n'));
+      expect(await service.readCard(MODEL, 'main', ctx)).toEqual({
+        address: { repo_id: MODEL.id },
+        commit: COMMIT,
+        content: { kind: 'text', text: '# Gated LFS\n' },
+        sizeBytes: 13,
+      });
+      expect(hub.requests).toHaveLength(3);
+    });
+
+    it('preserves the redirected repo_id on a gated README stored in LFS for a renamed repository', async () => {
+      const cdnBase = 'https://us.aws.cdn.hf.co/xet-bridge-us/gated/renamed-readme';
+      const renamedResolve = '/new-org/renamed-model/resolve/main/README.md';
+      hub.on(RAW, recorded('gatedFile'));
+      hub.on(RESOLVE, redirectTo(renamedResolve));
+      hub.on(
+        renamedResolve,
+        new Response(null, {
+          status: 302,
+          headers: {
+            location: `${cdnBase}?sig=1`,
+            'x-repo-commit': COMMIT,
+            'x-linked-size': '14',
+          },
+        }),
+      );
+      hub.on(cdnBase, new Response('# Gated LFS\r\n'));
+      expect(await service.readCard(MODEL, 'main', ctx)).toEqual({
+        address: { repo_id: 'new-org/renamed-model', requested_id: MODEL.id },
+        commit: COMMIT,
+        content: { kind: 'text', text: '# Gated LFS\n' },
+        sizeBytes: 13,
+      });
+      expect(hub.requests).toHaveLength(4);
+    });
+
+    it('returns too_large without hitting storage when a gated README /resolve/ declares x-linked-size over 16 MiB', async () => {
+      const sha256 = 'ee'.repeat(32);
+      const big = 16 * 1024 * 1024 + 1;
+      hub.on(RAW, recorded('gatedFile'));
+      hub.on(
+        RESOLVE,
+        new Response(null, {
+          status: 302,
+          headers: {
+            location: 'https://us.aws.cdn.hf.co/xet-bridge-us/gated/huge-readme?sig=1',
+            'x-repo-commit': COMMIT,
+            'x-linked-size': String(big),
+            'x-linked-etag': `"${sha256}"`,
+          },
+        }),
+      );
+      expect(await service.readCard(MODEL, 'main', ctx)).toEqual({
+        address: { repo_id: MODEL.id },
+        commit: COMMIT,
+        content: { kind: 'too_large', sha256, sizeBytes: big },
+        sizeBytes: big,
+      });
+      expect(hub.requests).toHaveLength(2);
     });
   });
 });
@@ -1530,6 +1870,26 @@ describe('a configured HF_TOKEN', () => {
     await new tokenModule.HubService(config).readCard(MODEL, 'main', ctx);
     expect(trail().map(([, carried]) => carried)).toEqual([false, false]);
   });
+
+  it('stays home across /raw/, /resolve/, and storage CDN when reading an LFS file', async () => {
+    const sha256 = 'ff'.repeat(32);
+    const cdnBase = 'https://us.aws.cdn.hf.co/xet-bridge-us/token-check/data.csv';
+    hub.on(
+      '/example-org/example-model/raw/main/data.csv',
+      file(`version https://git-lfs.github.com/spec/v1\noid sha256:${sha256}\nsize 3\n`),
+    );
+    hub.on(
+      `/example-org/example-model/resolve/${COMMIT}/data.csv`,
+      new Response(null, { status: 302, headers: { location: `${cdnBase}?sig=1` } }),
+    );
+    hub.on(cdnBase, new Response('a,b'));
+    await new tokenModule.HubService(config).readTextFile(
+      MODEL,
+      { path: 'data.csv', revision: 'main' },
+      ctx,
+    );
+    expect(trail().map(([, carried]) => carried)).toEqual([false, false, false]);
+  });
 });
 
 describe('a caller that leaves', () => {
@@ -1548,6 +1908,156 @@ describe('a caller that leaves', () => {
       expect(hub.requests).toHaveLength(2);
     },
   );
+});
+
+describe('readDatasetRows', () => {
+  const VIEWER = 'https://datasets-server.huggingface.co';
+  const base = { config: 'main', split: 'test', offset: 0, length: 5 };
+
+  it('requests /rows with dataset, config, split, offset, and length and caches for 60 seconds', async () => {
+    hub.on(
+      `${VIEWER}/rows`,
+      Response.json(viewer.rows.body, { headers: viewer.rows.headers }),
+      Response.json(viewer.rowsPastEnd.body, { headers: viewer.rowsPastEnd.headers }),
+    );
+    const first = await service.readDatasetRows(DATASET.id, base, ctx);
+    expect(first).toEqual({
+      kind: 'page',
+      page: {
+        revision: viewer.rows.headers['x-revision'],
+        partial: false,
+        total_count: 1_319,
+        features: [
+          { name: 'question', type: { dtype: 'string', _type: 'Value' } },
+          { name: 'answer', type: { dtype: 'string', _type: 'Value' } },
+        ],
+        rows: viewer.rows.body.rows,
+      },
+    });
+    expect(hub.requests[0]?.path).toBe('/rows');
+    expect(paramsOf()).toEqual([
+      'config=main',
+      `dataset=${DATASET.id}`,
+      'length=5',
+      'offset=0',
+      'split=test',
+    ]);
+
+    vi.advanceTimersByTime(60 * SECOND_MS - 1);
+    expect(await service.readDatasetRows(DATASET.id, base, ctx)).toEqual(first);
+    expect(hub.requests).toHaveLength(1);
+
+    vi.advanceTimersByTime(1);
+    const refreshed = await service.readDatasetRows(DATASET.id, base, ctx);
+    expect(refreshed).toMatchObject({ kind: 'page', page: { rows: [] } });
+    expect(hub.requests).toHaveLength(2);
+  });
+
+  it('routes query to /search and where verbatim to /filter on the viewer-query lane', async () => {
+    hub.on(
+      `${VIEWER}/search`,
+      Response.json(viewer.search.body, { headers: viewer.search.headers }),
+    );
+    hub.on(
+      `${VIEWER}/filter`,
+      Response.json(viewer.filter.body, { headers: viewer.filter.headers }),
+    );
+
+    const searched = await service.readDatasetRows(
+      DATASET.id,
+      { ...base, query: 'photosynthesis' },
+      ctx,
+    );
+    expect(searched).toMatchObject({ kind: 'page', page: { total_count: 14 } });
+    expect(hub.requests[0]?.path).toBe('/search');
+    expect(paramsOf(0)).toContain('query=photosynthesis');
+
+    const where = '"category"=\'closed_qa\'';
+    const filtered = await service.readDatasetRows(DATASET.id, { ...base, where }, ctx);
+    expect(filtered).toMatchObject({ kind: 'page', page: { total_count: 1_773 } });
+    expect(hub.requests[1]?.path).toBe('/filter');
+    expect(paramsOf(1)).toContain(`where=${where}`);
+  });
+
+  it('returns typed refusals without caching them', async () => {
+    const invalid = viewer.refused.invalidWhereSyntax;
+    hub.on(
+      `${VIEWER}/filter`,
+      Response.json(invalid.body, { headers: invalid.headers, status: invalid.status }),
+      Response.json(viewer.filter.body, { headers: viewer.filter.headers }),
+    );
+    expect(await service.readDatasetRows(DATASET.id, { ...base, where: 'INVALID' }, ctx)).toEqual({
+      kind: 'refusal',
+      refusal: { code: 'InvalidParameter', why: 'invalid_parameter' },
+    });
+    expect(
+      await service.readDatasetRows(DATASET.id, { ...base, where: 'INVALID' }, ctx),
+    ).toMatchObject({ kind: 'page', page: { total_count: 1_773 } });
+    expect(hub.requests).toHaveLength(2);
+  });
+
+  it('returns query_timeout on /search and /filter timeout without caching, and rethrows caller abort', async () => {
+    hub.on(`${VIEWER}/filter`, hang, Response.json(viewer.filter.body));
+    const pending = service.readDatasetRows(DATASET.id, { ...base, where: '"a"=1' }, ctx);
+    await vi.advanceTimersByTimeAsync(25_000);
+    expect(await pending).toEqual({ kind: 'query_timeout' });
+    expect(
+      await service.readDatasetRows(DATASET.id, { ...base, where: '"a"=1' }, ctx),
+    ).toMatchObject({ kind: 'page' });
+
+    const caller = new AbortController();
+    hub.on(`${VIEWER}/search`, hang);
+    const aborted = rejectionOf(
+      service.readDatasetRows(
+        DATASET.id,
+        { ...base, query: 'abc' },
+        createMockContext({ signal: caller.signal }),
+      ),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    caller.abort(new Error('caller cancelled'));
+    expect(await aborted).toMatchObject({ code: JsonRpcErrorCode.RequestCancelled });
+  });
+
+  it('defaults omitted truncated_cells on sparse rows and rejects malformed viewer payloads', async () => {
+    hub.on(
+      `${VIEWER}/rows`,
+      Response.json({
+        features: [{ name: 'a', type: { dtype: 'string', _type: 'Value' } }],
+        rows: [{ row_idx: 0, row: { a: 'x' } }],
+        num_rows_total: 1,
+        partial: false,
+      }),
+      Response.json({ rows: [] }),
+    );
+    expect(await service.readDatasetRows(DATASET.id, base, ctx)).toEqual({
+      kind: 'page',
+      page: {
+        partial: false,
+        total_count: 1,
+        features: [{ name: 'a', type: { dtype: 'string', _type: 'Value' } }],
+        rows: [{ row_idx: 0, row: { a: 'x' }, truncated_cells: [] }],
+      },
+    });
+    expect(
+      await rejectionOf(service.readDatasetRows(DATASET.id, { ...base, offset: 1 }, ctx)),
+    ).toMatchObject({ code: JsonRpcErrorCode.ServiceUnavailable, data: { retryable: false } });
+  });
+
+  it('never checks or sends HF_TOKEN on /rows, /search, or /filter', async () => {
+    const tokenService = new tokenModule.HubService(config);
+    hub.on(`${VIEWER}/rows`, Response.json(viewer.rows.body));
+    hub.on(`${VIEWER}/search`, Response.json(viewer.search.body));
+    hub.on(`${VIEWER}/filter`, Response.json(viewer.filter.body));
+    await tokenService.readDatasetRows(DATASET.id, base, ctx);
+    await tokenService.readDatasetRows(DATASET.id, { ...base, query: 'q' }, ctx);
+    await tokenService.readDatasetRows(DATASET.id, { ...base, where: '"a"=1' }, ctx);
+    expect(trail()).toEqual([
+      ['/rows', false],
+      ['/search', false],
+      ['/filter', false],
+    ]);
+  });
 });
 
 describe('the process-wide service', () => {

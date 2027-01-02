@@ -1,5 +1,5 @@
 /**
- * @fileoverview The lists of a repository that can hold hundreds of values: the languages of a model or dataset, and the models and datasets a Space links. A result shows the start of a long one with its length, and marks one that the Hub may have cut.
+ * @fileoverview The lists of a repository that can hold hundreds of values: the languages of a model or dataset, the models and datasets a Space links, and the columns and class labels of a dataset configuration. A result shows the start of a long one with its length, and marks one that the Hub may have cut.
  * @module mcp-server/tools/long-lists
  */
 
@@ -20,8 +20,14 @@ export const RECORD_LIST_ITEMS = 50;
 const LONG_LISTS = ['languages', 'models', 'datasets'] as const;
 type LongList = (typeof LONG_LISTS)[number];
 
+/** Lists inside `config_details` that {@link shortenConfigDetails} can cut. */
+export type ConfigShortenedList = 'class_labels' | 'class_labels.names' | 'columns';
+
+const nameList = new Intl.ListFormat('en', { type: 'conjunction' });
+
 type Lists = { [List in LongList]?: string[] };
 type ListCounts = { [List in LongList as `${List}_count`]?: number };
+type ShortenedClassLabel = { column: string; names: string[]; names_count?: number | undefined };
 
 /** Output field beside `languages`. */
 export const languagesCountOutput = {
@@ -75,6 +81,59 @@ export function shortenLists<Item extends Lists>(item: Item, maxItems: number): 
   return { ...item, ...shortened };
 }
 
+/** A copy of `details` with long `columns`, `class_labels`, and per-label `names` lists shortened to `maxItems`, leaving cached configuration details intact. */
+export function shortenConfigDetails<
+  Details extends {
+    class_labels: ShortenedClassLabel[];
+    class_labels_count?: number | undefined;
+    column_count?: number | undefined;
+    columns: { name: string; type: string }[];
+  },
+>(
+  details: Details,
+  maxItems: number,
+): {
+  details: Omit<Details, 'class_labels' | 'class_labels_count'> & {
+    class_labels: ShortenedClassLabel[];
+    class_labels_count?: number | undefined;
+  };
+  shortened: ConfigShortenedList[];
+} {
+  const shortened: ConfigShortenedList[] = [];
+  const columnsCut = details.columns.length > maxItems;
+  if (columnsCut) shortened.push('columns');
+
+  const labelsCut = details.class_labels.length > maxItems;
+  if (labelsCut) shortened.push('class_labels');
+
+  const keptLabels = labelsCut ? details.class_labels.slice(0, maxItems) : details.class_labels;
+  let namesCut = false;
+  const class_labels = keptLabels.map((entry) => {
+    if (entry.names.length <= maxItems) return entry;
+    namesCut = true;
+    return {
+      ...entry,
+      names: entry.names.slice(0, maxItems),
+      names_count: entry.names.length,
+    };
+  });
+  if (namesCut) shortened.push('class_labels.names');
+
+  if (shortened.length === 0) return { details, shortened };
+  return {
+    details: {
+      ...details,
+      ...(columnsCut && {
+        column_count: details.columns.length,
+        columns: details.columns.slice(0, maxItems),
+      }),
+      ...((labelsCut || namesCut) && { class_labels }),
+      ...(labelsCut && { class_labels_count: details.class_labels.length }),
+    },
+    shortened,
+  };
+}
+
 /** The tags of a record but those that repeat its `languages`: `language:xx`, and on a model the bare code, which is how the Hub tags one. A Space has no `languages`, so all its tags stay. */
 export function tagsBesideLanguages({ languages = [], repo_type, tags }: RepoRecord): string[] {
   const repeated = new Set(languages.map((language) => `language:${language}`));
@@ -83,8 +142,11 @@ export function tagsBesideLanguages({ languages = [], repo_type, tags }: RepoRec
 }
 
 /** Says which lists of a record are shown in part, and which the Hub itself may have cut. */
-export function longListsNotice(record: LinkLimits & ListCounts): string | undefined {
-  const inPart = LONG_LISTS.filter((name) => record[`${name}_count`] !== undefined);
+export function longListsNotice(
+  record: LinkLimits & ListCounts,
+  extra: readonly string[] = [],
+): string | undefined {
+  const inPart = [...LONG_LISTS.filter((name) => record[`${name}_count`] !== undefined), ...extra];
   const cutFragment = (list: 'datasets' | 'models') => {
     const declared = record[`${list}_declared_count`];
     if (declared !== undefined) {
@@ -97,7 +159,7 @@ export function longListsNotice(record: LinkLimits & ListCounts): string | undef
   };
   return joinNotices(
     inPart.length > 0 &&
-      `${inPart.join(' and ')} ${inPart.length > 1 ? 'hold' : 'holds'} only the first ${RECORD_LIST_ITEMS} values here; set full_lists to true for all that the Hub gives.`,
+      `${nameList.format(inPart)} ${inPart.length > 1 ? 'hold' : 'holds'} only the first ${RECORD_LIST_ITEMS} values here; set full_lists to true for all that the Hub gives.`,
     cutFragment('models'),
     cutFragment('datasets'),
   );

@@ -20,14 +20,30 @@ const BaseModelsSchema = z.object({
   models: maybe(z.array(NamedRepoSchema)),
 });
 
+const NonEmptyTextSchema = z.string().refine((value) => value.trim() !== '');
+
 /** Ignore unusable pins without losing the record or score. Keep a supplied ref verbatim. */
-export const RevisionSchema = maybe(z.string().refine((value) => value.trim() !== '')).catch(
-  undefined,
-);
+export const RevisionSchema = maybe(NonEmptyTextSchema).catch(undefined);
+
+/** One mounted volume of a Space. Drops unknown keys such as `configuredByUserId`. */
+const SpaceVolumeSchema = z.object({
+  type: NonEmptyTextSchema,
+  source: NonEmptyTextSchema,
+  mountPath: NonEmptyTextSchema,
+  readOnly: maybe(z.boolean()).catch(undefined),
+  revision: RevisionSchema,
+});
+export type HubSpaceVolume = z.infer<typeof SpaceVolumeSchema>;
 
 const RuntimeSchema = z.object({
   stage: maybe(z.string()),
   sha: RevisionSchema,
+  errorMessage: maybe(z.string()).catch(undefined),
+  volumes: maybe(
+    z
+      .array(SpaceVolumeSchema.optional().catch(undefined))
+      .transform((entries) => entries.filter((entry) => entry !== undefined)),
+  ).catch(undefined),
   hardware: maybe(z.object({ requested: maybe(z.string()) })),
   domains: maybe(z.array(z.object({ domain: maybe(z.string()) }))),
   // Null says that the Space never sleeps, which is not the same as nothing said. A value of another kind says nothing, and must not cost the record.
@@ -147,11 +163,20 @@ export type HubDatasetRecord = z.infer<typeof DatasetRecordSchema>;
 export const SpaceRecordSchema = SpaceSchema.extend(RecordShape);
 export type HubSpaceRecord = z.infer<typeof SpaceRecordSchema>;
 
-/** The name in an account's overview, which each kind of account has under a key of its own. */
-export const OrganizationNameSchema = z
-  .object({ name: z.string() })
-  .transform((organization) => organization.name);
-export const UserNameSchema = z.object({ user: z.string() }).transform(({ user }) => user);
+const AccountCountSchema = maybe(z.number().int().min(0)).catch(undefined);
+
+const AccountCountsShape = {
+  numModels: AccountCountSchema,
+  numDatasets: AccountCountSchema,
+  numSpaces: AccountCountSchema,
+};
+
+/** The name and optional repository counts in an account's overview, which each kind of account has under a key of its own. */
+export const OrganizationNameSchema = z.object({ name: z.string(), ...AccountCountsShape });
+export const UserNameSchema = z
+  .object({ user: z.string(), ...AccountCountsShape })
+  .transform(({ user, ...counts }) => ({ name: user, ...counts }));
+export type HubAccountOverview = z.infer<typeof OrganizationNameSchema>;
 
 /** Both fields are required, so a changed response fails as unreadable rather than reading as a clean scan. */
 export const SecurityScanSchema = z.object({

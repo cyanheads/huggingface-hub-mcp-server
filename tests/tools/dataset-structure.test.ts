@@ -5,6 +5,7 @@
 
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { causeOf, structureOutput } from '@/mcp-server/tools/dataset-structure.js';
 import viewer from '../fixtures/huggingface-hub/dataset-viewer.json' with { type: 'json' };
 import leaderboard from '../fixtures/huggingface-hub/leaderboard.json' with { type: 'json' };
 import recordDataset from '../fixtures/huggingface-hub/record-dataset.json' with { type: 'json' };
@@ -52,6 +53,8 @@ const DECLARED =
   'The author declares dataset_info in the card, which often has columns and row counts: read section 0 with hfhub_read_card. That section can be very long.';
 const PARTIAL =
   'The dataset viewer read only a part of this dataset, so row counts can be too low. estimated_row_count is its estimate of the whole; a count without one may be whole or not.';
+const PARTIAL_MULTI =
+  'The dataset viewer read only a part of this dataset, so row counts can be too low. The aggregate estimated_row_count sums configuration estimates, which can overlap; a count without an estimate may be whole or not.';
 const FAILED = 'the read failed. Call hfhub_get_repo again in a minute to retry.';
 const OVERLAP =
   "Configurations can overlap, so the sum can count a row more than once. Quote a named configuration's row count.";
@@ -182,10 +185,15 @@ describe('dataset_structure', () => {
     const [code, , search] = data.dataset_structure?.configurations ?? [];
     expect(code).toMatchObject({ row_count: 22_770, estimated_row_count: 45_548 });
     expect(search).not.toHaveProperty('estimated_row_count');
+    expect(text).toContain('**Sum of rows:** 81351 | **Sum of estimated rows:** 239924');
+    expect(text).toContain(
+      '- **Configuration:** Code-Agent | **Rows:** 22770 | **Estimated rows:** 45548',
+    );
     expect(text).toContain('train 22770 (estimated 45548)');
     expect(data.notice).toBe(
-      `${OVERLAP} Rows are unknown for the configurations that the dataset viewer failed to process (1), and row_count leaves them out. ${PARTIAL}`,
+      `${OVERLAP} Rows are unknown for the configurations that the dataset viewer failed to process (1), and row_count leaves them out. ${PARTIAL_MULTI}`,
     );
+    expect(data.notice).not.toContain('estimate of the whole');
   });
 
   it('adds the columns when there is one configuration', async () => {
@@ -261,6 +269,105 @@ describe('dataset_structure', () => {
     });
   });
 
+  it('keeps single-configuration estimate wording when only one configuration was counted', async () => {
+    const size = sizeOf({ only: 22_770 }, { partial: true, failed: ['broken'], pending: ['soon'] });
+    Object.assign(size.size.dataset, { estimated_num_rows: 45_548 });
+    Object.assign(size.size.configs[0] ?? {}, { estimated_num_rows: 45_548 });
+    Object.assign(size.size.splits[0] ?? {}, { estimated_num_rows: 45_548 });
+    hub.answer(PATH, json(OPEN));
+    hub.answer(SIZE, json(size));
+    const { data, text } = await read(ASKED);
+    expect(data.dataset_structure).toMatchObject({
+      partial: true,
+      row_count: 22_770,
+      estimated_row_count: 45_548,
+      total_count: 1,
+      failed_count: 1,
+      pending_count: 1,
+    });
+    expect(text).toContain('**Rows:** 22770 | **Estimated rows:** 45548');
+    expect(text).not.toContain('Sum of estimated rows');
+    expect(data.notice).toBe(
+      `Rows are unknown for the configurations that the dataset viewer failed to process (1) or has yet to process (1), and row_count leaves them out. ${PARTIAL}`,
+    );
+  });
+
+  it('labels multi-config aggregate estimates as a sum on short and past-end pages', async () => {
+    const configs = [
+      { config: 'af', num_rows: 1_829_151, num_columns: 3, estimated_num_rows: 2_151_990 },
+      { config: 'am', num_rows: 163_025, num_columns: 3, estimated_num_rows: null },
+      {
+        config: 'multilingual',
+        num_rows: 3_210_864,
+        num_columns: 3,
+        estimated_num_rows: 9_642_685_160,
+      },
+      ...Array.from({ length: 110 }, (_, index) => ({
+        config: `lang_${index}`,
+        num_rows: 1_018_303,
+        num_columns: 3,
+        estimated_num_rows: 94_104_658,
+      })),
+    ];
+    const body = {
+      size: {
+        dataset: { num_rows: 117_216_380, estimated_num_rows: 19_996_349_590 },
+        configs,
+        splits: configs.map(({ config, estimated_num_rows, num_rows }) => ({
+          config,
+          split: 'train',
+          num_rows,
+          estimated_num_rows,
+        })),
+      },
+      partial: true,
+      failed: [],
+      pending: [],
+    };
+    hub.answer(PATH, json(OPEN));
+    hub.answer(SIZE, () => Response.json(body, at(COMMIT)));
+
+    for (const args of [
+      { ...ASKED, config_limit: 5 },
+      { ...ASKED, config_limit: 1 },
+      { ...ASKED, config_limit: 5, config_offset: 200 },
+    ]) {
+      const { data, text } = await read(args);
+      expect(data.dataset_structure).toMatchObject({
+        total_count: 113,
+        partial: true,
+        row_count: 117_216_380,
+        estimated_row_count: 19_996_349_590,
+      });
+      expect(text).toContain('**Sum of rows:** 117216380 | **Sum of estimated rows:** 19996349590');
+      if (!('config_offset' in args)) {
+        expect(text).toContain(
+          '- **Configuration:** af | **Rows:** 1829151 | **Estimated rows:** 2151990',
+        );
+      }
+      expect(data.notice).toContain(OVERLAP);
+      expect(data.notice).toContain(PARTIAL_MULTI);
+      expect(data.notice).not.toContain('estimate of the whole');
+    }
+    expect(hub.requests()).toHaveLength(2);
+  });
+
+  it('describes aggregate estimated_row_count as a sum of overlapping configurations without changing per-configuration descriptions', () => {
+    const structure = structureOutput.dataset_structure.unwrap();
+    const configItem = structure.shape.configurations.element;
+    const configDetails = structureOutput.config_details.unwrap();
+    expect(structureOutput.dataset_structure.description).toContain('estimated_row_count');
+    expect(structureOutput.dataset_structure.description).toContain('overlap');
+    expect(structure.shape.estimated_row_count.description).toContain('counted configurations');
+    expect(structure.shape.estimated_row_count.description).toContain('overlap');
+    expect(configItem.shape.estimated_row_count.description).not.toContain(
+      'counted configurations',
+    );
+    expect(configDetails.shape.estimated_row_count.description).not.toContain(
+      'counted configurations',
+    );
+  });
+
   it('says when the viewer read another commit than the record is of', async () => {
     const OTHER = 'a'.repeat(40);
     hub.answer(PATH, json({ ...OPEN, sha: OTHER }));
@@ -309,8 +416,10 @@ describe('config_limit', () => {
       expect(data.leaderboard?.next_offset).toBe(scoreNext);
       expect(data.truncated).toBe(configNext || scoreNext ? true : undefined);
       expect(data.config_details?.name).toBe('af');
+      expect(text).toContain('**Sum of estimated rows:** 239924');
       expect(data.notice).toContain(OVERLAP);
-      expect(data.notice).toContain(PARTIAL);
+      expect(data.notice).toContain(PARTIAL_MULTI);
+      expect(data.notice).not.toContain('estimate of the whole');
       expect(data.notice).toContain('dataset viewer read commit');
       if (config_offset === 3) {
         expect(data.dataset_structure?.configurations).toEqual([]);
@@ -775,5 +884,394 @@ describe('what sends nothing to the viewer', () => {
   ])('arguments outside the schema: %j', async (args, field) => {
     expect((await failTool(getRepo, args)).text).toContain(field);
     expect(hub.requests()).toEqual([]);
+  });
+});
+
+describe('long configuration lists', () => {
+  const stringFeatures = (count: number, prefix = 'col') =>
+    Object.fromEntries(
+      Array.from({ length: count }, (_, index) => [
+        `${prefix}_${index}`,
+        { dtype: 'string', _type: 'Value' },
+      ]),
+    );
+  const labelFeature = (count: number, prefix = 'name') => ({
+    _type: 'ClassLabel',
+    names: Array.from({ length: count }, (_, index) => `${prefix}_${index}`),
+  });
+  const infoOf = (
+    features: Record<string, unknown>,
+    {
+      partial = false,
+      splits = { train: { num_examples: 10 } },
+    }: { partial?: boolean; splits?: Record<string, { num_examples: number }> } = {},
+  ) => ({
+    dataset_info: { features, splits },
+    partial,
+  });
+  const oneConfigSize = (name: string, numColumns: number, numRows = 10) => ({
+    size: {
+      dataset: { num_rows: numRows, estimated_num_rows: null },
+      configs: [
+        { config: name, num_rows: numRows, num_columns: numColumns, estimated_num_rows: null },
+      ],
+      splits: [{ config: name, split: 'train', num_rows: numRows, estimated_num_rows: null }],
+    },
+    partial: false,
+    failed: [],
+    pending: [],
+  });
+  const shortenedNotice = (lists: string, plural = false) =>
+    `${lists} ${plural ? 'hold' : 'holds'} only the first 50 values here; set full_lists to true for all that the Hub gives.`;
+
+  it('keeps 50 columns whole with no shortening notice even though column_count is present', async () => {
+    hub.answer(PATH, json(OPEN));
+    hub.answer(INFO, json(infoOf(stringFeatures(50))));
+    const { data } = await read({ ...DATASET, config: 'wide' });
+    expect(data.config_details?.columns).toHaveLength(50);
+    expect(data.config_details?.column_count).toBe(50);
+    expect(data.config_details).not.toHaveProperty('columns_count');
+    expect(data.config_details).not.toHaveProperty('class_labels_count');
+    expect(data).not.toHaveProperty('notice');
+    expect(data).not.toHaveProperty('truncated');
+  });
+
+  it('shortens 51 columns to 50 using existing column_count without setting truncated', async () => {
+    hub.answer(PATH, json(OPEN));
+    hub.answer(INFO, json(infoOf(stringFeatures(51))));
+    const { data } = await read({ ...DATASET, config: 'wide' });
+    expect(data.config_details?.columns).toHaveLength(50);
+    expect(data.config_details?.columns[0]).toEqual({ name: 'col_0', type: 'string' });
+    expect(data.config_details?.columns[49]).toEqual({ name: 'col_49', type: 'string' });
+    expect(data.config_details?.column_count).toBe(51);
+    expect(data.config_details).not.toHaveProperty('columns_count');
+    expect(data.notice).toBe(shortenedNotice('columns'));
+    expect(data).not.toHaveProperty('truncated');
+  });
+
+  it('shortens a wide single-config dataset in part, then whole, then in part from one cached read', async () => {
+    hub.answer(PATH, json(OPEN));
+    hub.answer(SIZE, () => Response.json(oneConfigSize('sample', 994, 999), at(COMMIT)));
+    hub.answer(INFO, () =>
+      Response.json(
+        infoOf(stringFeatures(994), { splits: { train: { num_examples: 999 } } }),
+        at(COMMIT),
+      ),
+    );
+
+    const first = await read(ASKED);
+    expect(first.data.config_details).toMatchObject({
+      name: 'sample',
+      column_count: 994,
+    });
+    expect(first.data.config_details?.columns).toHaveLength(50);
+    expect(first.data.notice).toBe(shortenedNotice('columns'));
+    expect(first.data).not.toHaveProperty('truncated');
+
+    const whole = await read({ ...ASKED, full_lists: true });
+    expect(whole.data.config_details?.columns).toHaveLength(994);
+    expect(whole.data.config_details?.column_count).toBe(994);
+    expect(whole.data).not.toHaveProperty('notice');
+    expect(whole.data).not.toHaveProperty('truncated');
+
+    const again = await read({ ...ASKED, full_lists: false });
+    expect(again.data).toEqual(first.data);
+    expect(sent()).toEqual([
+      [`huggingface.co${PATH}`],
+      [`${VIEWED}/size`, REPO],
+      [`${VIEWED}/info`, REPO, 'sample'],
+    ]);
+  });
+
+  it('detects column shortening from actual length even when /size num_columns disagrees', async () => {
+    hub.answer(PATH, json(OPEN));
+    hub.answer(SIZE, json(oneConfigSize('short', 100)));
+    hub.answer(INFO, json(infoOf(stringFeatures(10))));
+    const shortRes = await read({ ...ASKED, config: 'short' });
+    expect(shortRes.data.config_details?.columns).toHaveLength(10);
+    expect(shortRes.data).not.toHaveProperty('notice');
+  });
+
+  it('shortens >50 columns and reports actual column_count even when /size reports fewer columns', async () => {
+    hub.answer(PATH, json(OPEN));
+    hub.answer(SIZE, json(oneConfigSize('wide', 1)));
+    hub.answer(INFO, json(infoOf(stringFeatures(60))));
+    const wideRes = await read({ ...ASKED, config: 'wide' });
+    expect(wideRes.data.config_details?.columns).toHaveLength(50);
+    expect(wideRes.data.config_details?.column_count).toBe(60);
+    expect(wideRes.data.notice).toBe(shortenedNotice('columns'));
+  });
+
+  it('leaves dataset_structure paging and truncated untouched by full_lists', async () => {
+    hub.answer(PATH, json(OPEN));
+    hub.answer(SIZE, json(sizeOf({ alpha: 10, wide: 20 })));
+    hub.answer(INFO, json(infoOf(stringFeatures(60))));
+
+    const first = await read({ ...ASKED, config: 'wide', config_limit: 1 });
+    expect(first.data.dataset_structure?.configurations).toHaveLength(1);
+    expect(first.data.dataset_structure?.next_offset).toBe(1);
+    expect(first.data.truncated).toBe(true);
+    expect(first.data.config_details?.columns).toHaveLength(50);
+    expect(first.data.notice).toContain(shortenedNotice('columns'));
+    expect(first.data.notice).toContain('1 of 2 configurations remain');
+
+    const whole = await read({ ...ASKED, config: 'wide', config_limit: 1, full_lists: true });
+    expect(whole.data.dataset_structure?.configurations).toHaveLength(1);
+    expect(whole.data.dataset_structure?.next_offset).toBe(1);
+    expect(whole.data.truncated).toBe(true);
+    expect(whole.data.config_details?.columns).toHaveLength(60);
+    expect(whole.data.notice).not.toContain('full_lists');
+    expect(whole.data.notice).toContain('1 of 2 configurations remain');
+  });
+
+  it('handles all four class_labels and names length boundary combinations', async () => {
+    // 1. <=50 labels, <=50 names (exact cap 50 x 50): neither shortened
+    const exactStruct = Object.fromEntries(
+      Array.from({ length: 50 }, (_, index) => [`f${index}`, labelFeature(50, `n${index}`)]),
+    );
+    hub.answer(PATH, json(OPEN));
+    hub.answer(INFO, json(infoOf({ nested: exactStruct })));
+    const exact = await read({ ...DATASET, config: 'exact' });
+    expect(exact.data.config_details?.class_labels).toHaveLength(50);
+    expect(exact.data.config_details).not.toHaveProperty('class_labels_count');
+    expect(exact.data.config_details?.class_labels[0]?.names).toHaveLength(50);
+    expect(exact.data.config_details?.class_labels[0]).not.toHaveProperty('names_count');
+    expect(exact.data).not.toHaveProperty('notice');
+  });
+
+  it('shortens long class_labels names when class_labels length is <= 50 (ImageNet shape) and keeps cache whole', async () => {
+    hub.answer(PATH, json(OPEN));
+    hub.answer(SIZE, () => Response.json(oneConfigSize('default', 3, 1_431_167), at(COMMIT)));
+    hub.answer(INFO, () =>
+      Response.json(
+        infoOf({
+          image: { _type: 'Image' },
+          small: labelFeature(2, 's'),
+          label: labelFeature(1_000, 'cls'),
+        }),
+        at(COMMIT),
+      ),
+    );
+
+    const first = await read(ASKED);
+    expect(first.data.config_details).not.toHaveProperty('class_labels_count');
+    expect(first.data.config_details?.class_labels).toEqual([
+      { column: 'small', names: ['s_0', 's_1'] },
+      {
+        column: 'label',
+        names: Array.from({ length: 50 }, (_, index) => `cls_${index}`),
+        names_count: 1_000,
+      },
+    ]);
+    expect(first.text).not.toContain('Class labels in all');
+    expect(first.text).toContain('**Names in all:** 1000');
+    expect(first.data.notice).toBe(shortenedNotice('class_labels.names'));
+    expect(first.data.notice).not.toContain('[');
+    expect(first.data).not.toHaveProperty('truncated');
+
+    const whole = await read({ ...ASKED, full_lists: 'TRUE' });
+    expect(whole.data.config_details?.class_labels[1]?.names).toHaveLength(1_000);
+    expect(whole.data.config_details?.class_labels[1]).not.toHaveProperty('names_count');
+    expect(whole.data).not.toHaveProperty('notice');
+
+    expect((await read({ ...ASKED, full_lists: '' })).data).toEqual(first.data);
+    expect(hub.requests()).toHaveLength(3);
+  });
+
+  it('shortens >50 class_labels without naming class_labels.names when all kept entries have <=50 names', async () => {
+    const nested = Object.fromEntries(
+      Array.from({ length: 51 }, (_, index) => [
+        `f${index}`,
+        // Entry 50 is dropped by outer slice; its 80 names must not trigger class_labels.names.
+        labelFeature(index === 50 ? 80 : 3, `v${index}`),
+      ]),
+    );
+    hub.answer(PATH, json(OPEN));
+    hub.answer(INFO, json(infoOf({ nested })));
+
+    const first = await read({ ...DATASET, config: 'labels' });
+    expect(first.data.config_details?.columns).toHaveLength(1);
+    expect(first.data.config_details?.class_labels).toHaveLength(50);
+    expect(first.data.config_details?.class_labels_count).toBe(51);
+    for (const entry of first.data.config_details?.class_labels ?? []) {
+      expect(entry).not.toHaveProperty('names_count');
+    }
+    expect(first.text).toContain('**Class labels in all:** 51');
+    expect(first.text).not.toContain('Names in all');
+    expect(first.data.notice).toBe(shortenedNotice('class_labels'));
+    expect(first.data).not.toHaveProperty('truncated');
+
+    const whole = await read({ ...DATASET, config: 'labels', full_lists: true });
+    expect(whole.data.config_details?.class_labels).toHaveLength(51);
+    expect(whole.data.config_details?.class_labels[50]?.names).toHaveLength(80);
+    expect(whole.data.config_details).not.toHaveProperty('class_labels_count');
+    expect(whole.data).not.toHaveProperty('notice');
+    expect(hub.requests()).toHaveLength(2);
+  });
+
+  it('shortens both >50 class_labels and >50 kept names and names each once', async () => {
+    const nested = Object.fromEntries(
+      Array.from({ length: 55 }, (_, index) => [
+        `f${index}`,
+        labelFeature(index === 0 ? 60 : index === 2 ? 75 : 3, `n${index}`),
+      ]),
+    );
+    hub.answer(PATH, json(OPEN));
+    hub.answer(INFO, json(infoOf({ nested })));
+
+    const { data, text } = await read({ ...DATASET, config: 'both' });
+    expect(data.config_details?.class_labels).toHaveLength(50);
+    expect(data.config_details?.class_labels_count).toBe(55);
+    expect(data.config_details?.class_labels[0]).toMatchObject({ names_count: 60 });
+    expect(data.config_details?.class_labels[0]?.names).toHaveLength(50);
+    expect(data.config_details?.class_labels[1]).not.toHaveProperty('names_count');
+    expect(data.config_details?.class_labels[2]).toMatchObject({ names_count: 75 });
+    expect(data.config_details?.class_labels[2]?.names).toHaveLength(50);
+    expect(text).toContain('**Class labels in all:** 55');
+    expect(text).toContain('**Names in all:** 60');
+    expect(text).toContain('**Names in all:** 75');
+    expect(data.notice).toBe(shortenedNotice('class_labels and class_labels.names', true));
+  });
+
+  it('combines shortened languages and config_details lists into one notice while keeping splits, tagsBesideLanguages, and unlisted_card_keys intact', async () => {
+    const langs = Array.from({ length: 60 }, (_, index) => `l${index}`);
+    const features = {
+      ...stringFeatures(51),
+      nested: Object.fromEntries(
+        Array.from({ length: 52 }, (_, index) => [
+          `f${index}`,
+          labelFeature(index === 0 ? 55 : 2, `n${index}`),
+        ]),
+      ),
+    };
+    const splits = Object.fromEntries(
+      Array.from({ length: 55 }, (_, index) => [`split_${index}`, { num_examples: index + 1 }]),
+    );
+    hub.answer(
+      PATH,
+      json({
+        ...OPEN,
+        tags: ['license:mit', ...langs.map((code) => `language:${code}`), 'custom_tag'],
+        cardData: { license: 'mit', language: langs, extra_key: 'keep' },
+      }),
+    );
+    hub.answer(INFO, json(infoOf(features, { splits })));
+
+    const { data } = await read({ ...DATASET, config: 'all' });
+    expect(data.languages).toHaveLength(50);
+    expect(data.languages_count).toBe(60);
+    expect(data.tags).toEqual(['license:mit', 'custom_tag']);
+    expect(data.unlisted_card_keys).toEqual(['extra_key']);
+    expect(data.config_details?.splits).toHaveLength(55);
+    expect(data.config_details?.columns).toHaveLength(50);
+    expect(data.config_details?.column_count).toBe(52);
+    expect(data.config_details?.class_labels).toHaveLength(50);
+    expect(data.config_details?.class_labels_count).toBe(52);
+    expect(data.config_details?.class_labels[0]?.names_count).toBe(55);
+    expect(data.notice).toBe(
+      shortenedNotice('languages, columns, class_labels, and class_labels.names', true),
+    );
+    expect(data).not.toHaveProperty('truncated');
+  });
+
+  it('joins three shortened lists with commas and and', async () => {
+    const langs = Array.from({ length: 55 }, (_, index) => `l${index}`);
+    const features = Object.fromEntries(
+      Array.from({ length: 51 }, (_, index) => [`c${index}`, labelFeature(2, `v${index}`)]),
+    );
+    hub.answer(
+      PATH,
+      json({ ...OPEN, tags: ['license:mit', ...langs.map((code) => `language:${code}`)] }),
+    );
+    hub.answer(INFO, json(infoOf(features)));
+
+    const { data } = await read({ ...DATASET, config: 'three' });
+    expect(data.notice).toBe(shortenedNotice('languages, columns, and class_labels', true));
+  });
+
+  it('renders hostile Markdown safely in shortened columns, class_labels, and names', async () => {
+    const features = {
+      [HOSTILE_LINE]: {
+        _type: 'ClassLabel',
+        names: Array.from({ length: 51 }, (_, index) => `${HOSTILE_LINE}-${index}`),
+      },
+      ...Object.fromEntries(
+        Array.from({ length: 50 }, (_, index) => [`c${index}`, labelFeature(2, HOSTILE_LINE)]),
+      ),
+    };
+    hub.answer(PATH, json(OPEN));
+    hub.answer(INFO, json(infoOf(features)));
+
+    const { data, text } = await read({ ...DATASET, config: 'hostile' });
+    expect(data.config_details?.class_labels_count).toBe(51);
+    expect(data.config_details?.class_labels[0]?.names_count).toBe(51);
+    expect(text).toContain('**Class labels in all:** 51');
+    expect(text).toContain('**Names in all:** 51');
+  });
+});
+
+describe('causeOf', () => {
+  const open = { gated: 'no' };
+  const gated = { gated: 'auto' };
+
+  it.each([
+    [undefined, open, 'the read failed. Call hfhub_get_repo again in a minute to retry.'],
+    [
+      { why: 'no_access' as const, code: 'ExternalUnauthenticatedError' },
+      gated,
+      'it refuses gated datasets.',
+    ],
+    [
+      { why: 'no_access' as const, code: 'ExternalUnauthenticatedError' },
+      open,
+      'it says that this dataset is missing or not public.',
+    ],
+    [
+      { why: 'not_ready' as const, code: 'ResponseNotReady' },
+      open,
+      'it has yet to process the data. Call hfhub_get_repo again in a few minutes.',
+    ],
+    [
+      { why: 'renamed' as const, code: 'RenamedDatasetError' },
+      open,
+      'it says that this dataset was just renamed. Call hfhub_get_repo again in a few minutes.',
+    ],
+    [
+      { why: 'unknown' as const, code: 'ResponseNotFound' },
+      open,
+      'it holds nothing under that name.',
+    ],
+    [
+      { why: 'unsupported' as const, code: 'NotSupportedDisabledViewerError' },
+      open,
+      'the author turned it off for this dataset (`NotSupportedDisabledViewerError`).',
+    ],
+    [
+      { why: 'unsupported' as const, code: 'CustomViewerError' },
+      open,
+      'it does not support the data or failed to process it (`CustomViewerError`).',
+    ],
+  ])('maps %j to its viewer cause phrase', (refusal, record, expected) => {
+    expect(causeOf(refusal, record)).toBe(expected);
+  });
+
+  it('omits backticks around unsupported viewer codes when format is plain', () => {
+    expect(
+      causeOf({ why: 'unsupported', code: 'TooBigContentError' }, open, 'hfhub_read_rows', {
+        format: 'plain',
+      }),
+    ).toBe('it does not support the data or failed to process it (TooBigContentError).');
+    expect(
+      causeOf(
+        { why: 'unsupported', code: 'NotSupportedDisabledViewerError' },
+        open,
+        'hfhub_read_rows',
+        { format: 'plain' },
+      ),
+    ).toBe('the author turned it off for this dataset (NotSupportedDisabledViewerError).');
+    // Default markdown format stays unchanged for notices.
+    expect(
+      causeOf({ why: 'unsupported', code: 'TooBigContentError' }, open, 'hfhub_get_repo'),
+    ).toBe('it does not support the data or failed to process it (`TooBigContentError`).');
   });
 });

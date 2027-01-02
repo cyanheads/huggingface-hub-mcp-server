@@ -140,9 +140,16 @@ export const readCard = tool('hfhub_read_card', {
     {
       reason: 'not_text',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'README.md is binary or stored in LFS',
+      when: 'README.md is binary (not valid UTF-8, or holds a NUL byte)',
       recovery:
         'This README holds no readable text. Use hfhub_get_repo for the tags and metadata, or hfhub_list_files for the other files.',
+    },
+    {
+      reason: 'file_too_large',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'README.md is stored in LFS and larger than 16 MiB',
+      recovery:
+        'This README is over 16 MiB. Use hfhub_get_repo for the tags and metadata, or hfhub_list_files for its size and download_base_url.',
     },
     {
       reason: 'unknown_section',
@@ -183,13 +190,16 @@ export const readCard = tool('hfhub_read_card', {
       };
     }
     const { address, commit, content, sizeBytes } = card;
-    if (content.kind !== 'text') {
+    if (content.kind === 'too_large') {
       throw ctx.fail(
-        'not_text',
-        content.kind === 'binary'
-          ? `README.md is a binary file of ${sizeBytes} bytes.`
-          : `README.md is stored in LFS: ${content.sizeBytes} bytes, SHA-256 ${content.sha256}.`,
+        'file_too_large',
+        content.sha256
+          ? `README.md is ${content.sizeBytes} bytes (SHA-256 ${content.sha256}), over the 16 MiB limit.`
+          : `README.md is ${content.sizeBytes} bytes, over the 16 MiB limit.`,
       );
+    }
+    if (content.kind === 'binary') {
+      throw ctx.fail('not_text', `README.md is a binary file of ${sizeBytes} bytes.`);
     }
 
     const all = splitCard(content.text);

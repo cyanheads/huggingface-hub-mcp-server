@@ -3,10 +3,18 @@
  * @module services/huggingface-hub/text-file
  */
 
-import type { FileContent } from './types.js';
-
 const LFS_POINTER =
   /^version https:\/\/git-lfs\.github\.com\/spec\/v1\noid sha256:([0-9a-f]{64})\nsize (\d+)\n?$/;
+
+/** What a `/raw/` file's bytes turned out to be: text, a Git LFS pointer, or binary. */
+export type RawContent =
+  | { kind: 'text'; text: string }
+  /** The Hub sent a Git LFS pointer in place of the file; the figures are the real file's. */
+  | { kind: 'lfs_pointer'; sha256: string; sizeBytes: number }
+  | { kind: 'binary' };
+
+/** What a resolved file's bytes turned out to be: text or binary, without re-checking for an LFS pointer. */
+export type ResolvedContent = { kind: 'text'; text: string } | { kind: 'binary' };
 
 /** One part of a text. Positions count UTF-16 code units. */
 export interface TextPart {
@@ -18,8 +26,8 @@ export interface TextPart {
   text: string;
 }
 
-/** Reads a file's bytes as UTF-8 text with CRLF and CR turned into LF, or says why they are not text. */
-export function readContent(bytes: Uint8Array): FileContent {
+/** Reads a resolved file's bytes as UTF-8 text with CRLF and CR turned into LF, or binary. Does not treat an LFS pointer as an indirection. */
+export function readResolvedContent(bytes: Uint8Array): ResolvedContent {
   let decoded: string;
   try {
     // `ignoreBOM` keeps a leading byte-order mark in the text, which would otherwise be dropped.
@@ -28,11 +36,15 @@ export function readContent(bytes: Uint8Array): FileContent {
     return { kind: 'binary' };
   }
   if (decoded.includes('\0')) return { kind: 'binary' };
-  const text = decoded.replace(/\r\n?/g, '\n');
-  const [, sha256, size] = LFS_POINTER.exec(text) ?? [];
-  return sha256 && size
-    ? { kind: 'lfs_pointer', sha256, sizeBytes: Number(size) }
-    : { kind: 'text', text };
+  return { kind: 'text', text: decoded.replace(/\r\n?/g, '\n') };
+}
+
+/** Reads a `/raw/` file's bytes as UTF-8 text with CRLF and CR turned into LF, or says why they are not text. */
+export function readContent(bytes: Uint8Array): RawContent {
+  const resolved = readResolvedContent(bytes);
+  if (resolved.kind !== 'text') return resolved;
+  const [, sha256, size] = LFS_POINTER.exec(resolved.text) ?? [];
+  return sha256 && size ? { kind: 'lfs_pointer', sha256, sizeBytes: Number(size) } : resolved;
 }
 
 const splitsPair = (text: string, position: number): boolean =>

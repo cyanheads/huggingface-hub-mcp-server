@@ -31,6 +31,7 @@ import {
   linkLimitsOutput,
   longListsNotice,
   RECORD_LIST_ITEMS,
+  shortenConfigDetails,
   shortenLists,
   tagsBesideLanguages,
 } from '../long-lists.js';
@@ -40,6 +41,7 @@ import {
   activityFields,
   bytes,
   code,
+  codeBlock,
   fieldLine,
   joinBlocks,
   joinLines,
@@ -70,13 +72,13 @@ function group(title: string, ...lines: readonly string[]): string | undefined {
 export const getRepo = tool('hfhub_get_repo', {
   title: 'Get Hub repository',
   description:
-    "Read one public model, dataset, or Space on the Hugging Face Hub: declared license and its link, main branch commit, Hub-reported storage, likes, papers, and tags. Models and datasets add gating, downloads, and languages. Models also add task, primary library, parameter counts, base models, a newer version the author names, training datasets, counts of derived models, and the hosted APIs that serve the model. Datasets also add tasks, row-count bucket, modalities, and formats. Spaces add configured SDK and version, entry file, runtime state and reported commit, app URL, linked models and datasets, and hardware with its specifications, price, and sleep time. Set security_scan to true to include files the Hub's malware and pickle scanners flagged, and evaluation_results to true for the benchmark scores of a model or the leaderboard of a benchmark dataset. For a dataset, set dataset_structure to true for its configurations, splits, and row counts, and config to one configuration for its columns and their types; both come from the Hub's dataset viewer. Languages, linked models, and linked datasets can run to hundreds, so each shows its first 50 values unless full_lists is true. An old or re-cased ID resolves to the current one. Read the README with hfhub_read_card, a license or configuration file with hfhub_read_file, and list files with hfhub_list_files.",
+    "Read one public model, dataset, or Space on the Hugging Face Hub: declared license and its link, main branch commit, Hub-reported storage, likes, papers, and tags. Models and datasets add gating, downloads, and languages. Models also add task, primary library, parameter counts, base models, a newer version the author names, training datasets, counts of derived models, and the hosted APIs that serve the model. Datasets also add tasks, row-count bucket, modalities, and formats. Spaces add configured SDK and version, entry file, runtime state, runtime error, reported commit, mounted volumes, app URL, linked models and datasets, and hardware with its specifications, price, and sleep time. Set security_scan to true to include files the Hub's malware and pickle scanners flagged, and evaluation_results to true for the benchmark scores of a model or the leaderboard of a benchmark dataset. For a dataset, set dataset_structure to true for its configurations, splits, and row counts, and config to one configuration for its columns and their types; both come from the Hub's dataset viewer. Languages, linked models, linked datasets, columns, and class labels can run to hundreds, so each shows its first 50 values unless full_lists is true. An old or re-cased ID resolves to the current one. Read the README with hfhub_read_card, a license or configuration file with hfhub_read_file, and list files with hfhub_list_files.",
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     repo_type: repoTypeInput,
     repo_id: repoIdInput,
     full_lists: optionalFlag(z.boolean().default(false)).describe(
-      `Give languages, models, and datasets whole instead of their first ${RECORD_LIST_ITEMS} values. A list can hold thousands. For a Space it cannot go past the ${HUB_LINK_CAP} models and ${HUB_LINK_CAP} datasets the Hub gives.`,
+      `Give languages, models, datasets, and config_details columns and class_labels (with their names) whole instead of their first ${RECORD_LIST_ITEMS} values. A list can hold thousands. For a Space it cannot go past the ${HUB_LINK_CAP} models and ${HUB_LINK_CAP} datasets the Hub gives.`,
     ),
     security_scan: optionalFlag(z.boolean().default(false)).describe(
       "Also read the Hub's malware and pickle scan of the current commit. Takes about a second more, so ask for it only when it matters.",
@@ -274,6 +276,40 @@ export const getRepo = tool('hfhub_get_repo', {
       .describe(
         'Commit reported by the Space runtime, even when stopped. It can differ from commit, the head of main.',
       ),
+    runtime_error: z
+      .string()
+      .optional()
+      .describe(
+        'Error message reported by the Space runtime, when present, in any runtime_stage (such as CONFIG_ERROR, RUNTIME_ERROR, BUILD_ERROR, PAUSED, or RUNNING). Terminal escape sequences are stripped and line endings normalized to LF.',
+      ),
+    volumes: z
+      .array(
+        z
+          .object({
+            type: z
+              .string()
+              .describe('Kind of mounted storage, such as bucket, model, or dataset.'),
+            source: z
+              .string()
+              .describe('Hub identifier of the mounted bucket or repository, such as owner/name.'),
+            mount_path: z
+              .string()
+              .describe('Path inside the Space container where the volume is mounted.'),
+            read_only: z
+              .boolean()
+              .optional()
+              .describe('Whether the volume is mounted read-only, when the Hub reports it.'),
+            revision: z
+              .string()
+              .optional()
+              .describe('Pinned revision of a mounted model or dataset repository, when set.'),
+          })
+          .describe('One mounted storage volume.'),
+      )
+      .optional()
+      .describe(
+        'Storage volumes mounted into the Space at runtime, when the Space mounts external buckets or repositories. Absent when none is mounted.',
+      ),
     hardware: z.string().optional().describe('Hardware the Space is set to run on.'),
     ...hardwareOutput,
     app_url: z.string().optional().describe('Address the Space is served at.'),
@@ -402,6 +438,11 @@ export const getRepo = tool('hfhub_get_repo', {
     ]);
 
     const shown = input.full_lists ? record : shortenLists(record, RECORD_LIST_ITEMS);
+    const configDetails = structure.fields?.config_details;
+    const shownDetails =
+      configDetails && !input.full_lists
+        ? shortenConfigDetails(configDetails, RECORD_LIST_ITEMS)
+        : undefined;
     const notice = joinNotices(
       record.licenses.length === 0 &&
         'The author declared no license. The README may state terms in prose: read it with hfhub_read_card.',
@@ -413,7 +454,7 @@ export const getRepo = tool('hfhub_get_repo', {
         record.runtime_commit !== undefined &&
         record.commit !== record.runtime_commit &&
         'The Space runtime reports a different commit from main. Card metadata here describes main. To inspect the reported build where accessible, pass runtime_commit as revision to hfhub_read_card, hfhub_list_files or hfhub_read_file.',
-      longListsNotice(shown),
+      longListsNotice(shown, shownDetails?.shortened),
       input.security_scan &&
         scan === undefined &&
         'The security scan could not be read. Call hfhub_get_repo again to retry.',
@@ -446,6 +487,7 @@ export const getRepo = tool('hfhub_get_repo', {
       ...evaluation.fields,
       ...hardware.fields,
       ...structure.fields,
+      ...(shownDetails && { config_details: shownDetails.details }),
     };
   },
 
@@ -529,6 +571,24 @@ export const getRepo = tool('hfhub_get_repo', {
           }),
         ),
         group('Hardware and billing', hardwareLine(result)),
+        result.runtime_error !== undefined
+          ? group('Runtime error', codeBlock(result.runtime_error))
+          : undefined,
+        result.volumes &&
+          group(
+            'Volumes',
+            fieldLine({ Volumes: result.volumes.length }),
+            ...result.volumes.map(
+              (volume) =>
+                `- ${fieldLine({
+                  Type: volume.type,
+                  Source: volume.source,
+                  'Mount path': volume.mount_path,
+                  'Read-only': volume.read_only,
+                  Revision: code(volume.revision),
+                })}`,
+            ),
+          ),
         result.inference_providers &&
           group(
             'Inference providers',

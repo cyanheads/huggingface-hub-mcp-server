@@ -15,6 +15,7 @@ import type {
   HubSecurityScan,
   HubSpace,
   HubSpaceRecord,
+  HubSpaceVolume,
   HubTreeEntry,
 } from './schemas.js';
 import {
@@ -27,6 +28,7 @@ import {
   type RepoType,
   type SecurityScan,
   type SpaceRow,
+  type SpaceVolume,
   type TreeEntry,
 } from './types.js';
 
@@ -373,6 +375,125 @@ export function toDatasetRecord(dataset: HubDatasetRecord, source: RecordSource)
   });
 }
 
+/**
+ * Strips ECMA-48 / VT escape sequences (CSI, OSC, DCS/SOS/PM/APC, and nF/2-byte ESC) in a single
+ * linear pass, consistently across Bun and Node.
+ */
+function stripVtSequences(text: string): string {
+  const len = text.length;
+  let chunks: string[] | undefined;
+  let chunkStart = 0;
+  let i = 0;
+
+  const flushBefore = (pos: number): void => {
+    chunks ??= [];
+    if (pos > chunkStart) chunks.push(text.slice(chunkStart, pos));
+  };
+
+  const skipCsi = (): void => {
+    while (i < len) {
+      const c = text.charCodeAt(i);
+      if (c >= 0x30 && c <= 0x3f) i += 1;
+      else break;
+    }
+    while (i < len) {
+      const c = text.charCodeAt(i);
+      if (c >= 0x20 && c <= 0x2f) i += 1;
+      else break;
+    }
+    if (i < len) {
+      const c = text.charCodeAt(i);
+      if (c >= 0x40 && c <= 0x7e) i += 1;
+    }
+  };
+
+  const skipString = (allowBel: boolean): void => {
+    while (i < len) {
+      const c = text.charCodeAt(i);
+      if ((allowBel && c === 0x07) || c === 0x9c || c === 0x18 || c === 0x1a) {
+        i += 1;
+        return;
+      }
+      if (c === 0x1b) {
+        if (text.charCodeAt(i + 1) === 0x5c) i += 2;
+        return;
+      }
+      i += 1;
+    }
+  };
+
+  while (i < len) {
+    const c = text.charCodeAt(i);
+    if (c === 0x1b) {
+      flushBefore(i);
+      const next = text.charCodeAt(i + 1);
+      if (next === 0x5b) {
+        i += 2;
+        skipCsi();
+      } else if (next === 0x5d) {
+        i += 2;
+        skipString(true);
+      } else if (next === 0x50 || next === 0x58 || next === 0x5e || next === 0x5f) {
+        i += 2;
+        skipString(false);
+      } else if (next >= 0x20 && next <= 0x2f) {
+        i += 1;
+        while (i < len && text.charCodeAt(i) >= 0x20 && text.charCodeAt(i) <= 0x2f) i += 1;
+        if (i < len && text.charCodeAt(i) >= 0x30 && text.charCodeAt(i) <= 0x7e) i += 1;
+      } else if (next >= 0x30 && next <= 0x7e) {
+        i += 2;
+      } else {
+        i += 1;
+      }
+      chunkStart = i;
+    } else if (c === 0x9b) {
+      flushBefore(i);
+      i += 1;
+      skipCsi();
+      chunkStart = i;
+    } else if (c === 0x9d) {
+      flushBefore(i);
+      i += 1;
+      skipString(true);
+      chunkStart = i;
+    } else if (c === 0x90 || c === 0x98 || c === 0x9e || c === 0x9f) {
+      flushBefore(i);
+      i += 1;
+      skipString(false);
+      chunkStart = i;
+    } else if (c === 0x9c) {
+      flushBefore(i);
+      i += 1;
+      chunkStart = i;
+    } else {
+      i += 1;
+    }
+  }
+
+  if (!chunks) return text;
+  if (chunkStart < len) chunks.push(text.slice(chunkStart));
+  return chunks.join('');
+}
+
+function sanitizeRuntimeError(message: string | undefined): string | undefined {
+  if (message === undefined) return undefined;
+  const cleaned = stripVtSequences(message).replace(/\r\n?/g, '\n');
+  return cleaned.trim() === '' ? undefined : cleaned;
+}
+
+function toSpaceVolumes(volumes: readonly HubSpaceVolume[] | undefined): SpaceVolume[] | undefined {
+  if (!volumes || volumes.length === 0) return undefined;
+  return volumes.map((volume) =>
+    dropUndefined({
+      type: volume.type,
+      source: volume.source,
+      mount_path: volume.mountPath,
+      read_only: volume.readOnly,
+      revision: volume.revision,
+    }),
+  );
+}
+
 export function toSpaceRecord(space: HubSpaceRecord, source: RecordSource): RepoRecord {
   const card = toCard(space.cardData);
   const domain = space.runtime?.domains?.[0]?.domain;
@@ -387,6 +508,8 @@ export function toSpaceRecord(space: HubSpaceRecord, source: RecordSource): Repo
     sdk_version: cardText(card, 'sdk_version'),
     app_file: cardText(card, 'app_file'),
     runtime_commit: space.runtime?.sha,
+    runtime_error: sanitizeRuntimeError(space.runtime?.errorMessage),
+    volumes: toSpaceVolumes(space.runtime?.volumes),
     hardware: space.runtime?.hardware?.requested,
     // The Hub gives a static Space a replica count and, now and then, a sleep time, though nothing of it runs.
     ...(space.sdk !== 'static' && {

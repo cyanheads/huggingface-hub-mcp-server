@@ -25,7 +25,7 @@ export const DEFAULT_MAX_CHARS = 24_000;
 export const readFile = tool('hfhub_read_file', {
   title: 'Read repository file',
   description:
-    "Read one text file of a public model, dataset, or Space on the Hugging Face Hub at a branch, tag, or commit: a license, config.json, requirements.txt, source code, or a changelog. A file longer than max_chars comes back in parts, and next_offset says where the next one starts. Binary files and files stored in LFS, such as weights, are refused. hfhub_read_card splits a README by heading; this tool returns any text file, README.md included, by character position. In a gated repository only README.md can be read. The text is written by the repository's authors.",
+    "Read one text file of a public model, dataset, or Space on the Hugging Face Hub at a branch, tag, or commit: a license, config.json, requirements.txt, source code, CSV, JSONL, or tokenizer.json. Text files stored in LFS are readable up to 16 MiB; files over 16 MiB and binary files are refused. A file longer than max_chars comes back in parts, and next_offset says where the next one starts. hfhub_read_card splits a README by heading; this tool returns any text file, README.md included, by character position. In a gated repository only README.md can be read. The text is written by the repository's authors.",
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     repo_type: repoTypeInput,
@@ -125,9 +125,16 @@ export const readFile = tool('hfhub_read_file', {
     {
       reason: 'not_text',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'The file is binary or stored in LFS',
+      when: 'The file is binary (not valid UTF-8, or holds a NUL byte)',
       recovery:
         'Choose a text file from hfhub_list_files. For this one, that tool gives the size, download_base_url, and, when the file is stored in LFS, the SHA-256.',
+    },
+    {
+      reason: 'file_too_large',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'The file is stored in LFS and larger than 16 MiB',
+      recovery:
+        'Choose a file of at most 16 MiB from hfhub_list_files. For this one, that tool gives the size, download_base_url, and, when the file is stored in LFS, the SHA-256.',
     },
     {
       reason: 'rate_limited',
@@ -153,13 +160,16 @@ export const readFile = tool('hfhub_read_file', {
       { path: path.value, revision: revision.value },
       ctx,
     );
-    if (content.kind !== 'text') {
+    if (content.kind === 'too_large') {
       throw ctx.fail(
-        'not_text',
-        content.kind === 'binary'
-          ? `${path.value} is a binary file of ${sizeBytes} bytes.`
-          : `${path.value} is stored in LFS: ${content.sizeBytes} bytes, SHA-256 ${content.sha256}.`,
+        'file_too_large',
+        content.sha256
+          ? `${path.value} is ${content.sizeBytes} bytes (SHA-256 ${content.sha256}), over the 16 MiB limit.`
+          : `${path.value} is ${content.sizeBytes} bytes, over the 16 MiB limit.`,
       );
+    }
+    if (content.kind === 'binary') {
+      throw ctx.fail('not_text', `${path.value} is a binary file of ${sizeBytes} bytes.`);
     }
 
     const total = content.text.length;

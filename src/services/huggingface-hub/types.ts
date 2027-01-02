@@ -186,6 +186,15 @@ export interface InferenceProvider {
   task?: string;
 }
 
+/** A storage volume mounted into a Space at runtime, as the Hub lists it. */
+export interface SpaceVolume {
+  mount_path: string;
+  read_only?: boolean;
+  revision?: string;
+  source: string;
+  type: string;
+}
+
 /** One repository's record. Fields that do not apply to its type are absent. */
 export interface RepoRecord extends RepoAddress, LinkLimits {
   app_file?: string;
@@ -230,6 +239,8 @@ export interface RepoRecord extends RepoAddress, LinkLimits {
   repo_type: RepoType;
   /** Revision reported by the Space runtime, even when stopped. */
   runtime_commit?: string;
+  /** Error message reported by the Space runtime, stripped of VT/ANSI escapes with LF line endings. */
+  runtime_error?: string;
   runtime_stage?: string;
   safetensors_bytes?: number;
   sdk?: string;
@@ -248,6 +259,8 @@ export interface RepoRecord extends RepoAddress, LinkLimits {
   trending_score?: number;
   /** Card metadata keys that no other field here carries. */
   unlisted_card_keys: string[];
+  /** Storage volumes mounted into the Space at runtime. */
+  volumes?: SpaceVolume[];
 }
 
 /** What the Hub's malware and pickle scanners reported. */
@@ -256,12 +269,12 @@ export interface SecurityScan {
   scan_complete: boolean;
 }
 
-/** What a file's bytes turned out to be. */
+/** What a file turned out to be. */
 export type FileContent =
   | { kind: 'text'; text: string }
-  /** The Hub sent a Git LFS pointer in place of the file; the figures are the real file's. */
-  | { kind: 'lfs_pointer'; sha256: string; sizeBytes: number }
-  | { kind: 'binary' };
+  | { kind: 'binary' }
+  /** The file exceeds the 16 MiB read limit, learned from its LFS pointer or Hub header without downloading it. */
+  | { kind: 'too_large'; sha256?: string; sizeBytes: number };
 
 /** One file of a repository at a revision. */
 export interface RepoFile {
@@ -269,7 +282,7 @@ export interface RepoFile {
   /** The commit the file was read from. */
   commit: string;
   content: FileContent;
-  /** Bytes the Hub sent, before line endings were normalized. */
+  /** Bytes of the file before line endings were normalized (the declared size when `content` is `too_large`). */
   sizeBytes: number;
 }
 
@@ -353,6 +366,9 @@ export interface Vocabulary {
   stale: boolean;
 }
 
+/** Public repository counts reported on a Hub account overview, omitted per type when absent or unreadable. */
+export type AccountCounts = Partial<Record<RepoType, number>>;
+
 /**
  * What the Hub has under the name of an account or a repository. `sent` is the name a search used.
  *
@@ -363,11 +379,14 @@ export interface Vocabulary {
  * - `unchecked`: not known, because the Hub could not be asked.
  */
 export type NameCheck =
-  | { sent: string; status: 'disabled' | 'exact' | 'missing' | 'unchecked' }
-  | { current: string; sent: string; status: 'other' };
+  | { counts?: AccountCounts; sent: string; status: 'exact' }
+  | { counts?: AccountCounts; current: string; sent: string; status: 'other' }
+  | { sent: string; status: 'disabled' | 'missing' | 'unchecked' };
 
 /** How a filter value the caller wrote was matched against its vocabulary. */
 export interface ResolvedFilter {
+  /** For an unlisted value of a small vocabulary (`modality` or `format`), every loaded Hub value in Hub order. Present only when the loaded list is non-empty and within the inline cap. */
+  allValues?: string[];
   /** Set when the input is a listed language code and not a name. `nameless` is one of two or three letters that the Hub lists with the code itself as its label. */
   givenCode?: 'named' | 'nameless';
   /** The value as the caller wrote it, trimmed. */

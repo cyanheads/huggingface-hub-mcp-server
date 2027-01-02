@@ -40,6 +40,28 @@ export const ConfigurationInfoSchema = z.object({
 });
 export type HubConfigurationInfo = z.infer<typeof ConfigurationInfoSchema>;
 
+const ViewerFeatureSchema = z.object({
+  feature_idx: maybe(z.number()),
+  name: z.string(),
+  type: z.unknown(),
+});
+
+const ViewerRowSchema = z.object({
+  row_idx: z.number(),
+  row: z.record(z.string(), z.unknown()),
+  truncated_cells: maybe(z.array(z.string())),
+});
+
+/** Response shape shared by the dataset viewer's `/rows`, `/search`, and `/filter` endpoints. */
+export const DatasetRowsSchema = z.object({
+  features: z.array(ViewerFeatureSchema),
+  rows: z.array(ViewerRowSchema),
+  num_rows_total: z.number(),
+  num_rows_per_page: maybe(z.number()),
+  partial: z.boolean(),
+});
+export type HubDatasetRows = z.infer<typeof DatasetRowsSchema>;
+
 /** A row count, with the viewer's estimate of the whole when it counted a part. */
 interface RowCount {
   /** An extrapolation, which can come out below `row_count`. */
@@ -81,11 +103,34 @@ export interface ConfigurationDetails extends ViewerSource, Configuration {
   columns: { name: string; type: string }[];
 }
 
+/** One column reported in the `features` array of a viewer row page. */
+export interface DatasetFeature {
+  name: string;
+  /** Raw `datasets` feature descriptor, used for media-type detection. */
+  type: unknown;
+}
+
+/** One unprojected, untruncated row as returned by `/rows`, `/search`, or `/filter`. */
+export interface DatasetRowEntry {
+  row: Record<string, unknown>;
+  row_idx: number;
+  /** Column names truncated upstream by the dataset viewer. */
+  truncated_cells: string[];
+}
+
+/** One raw page of dataset rows from the viewer, kept unprojected in the cache. */
+export interface DatasetRowsPage extends ViewerSource {
+  features: DatasetFeature[];
+  rows: DatasetRowEntry[];
+  total_count: number;
+}
+
 /**
  * Why the viewer gives nothing on a dataset or a configuration.
  *
+ * - `invalid_parameter`: a query parameter (such as `where` on `/filter`) was rejected with 422 `InvalidParameter`.
  * - `no_access`: the dataset is gated, or not public, which it does not tell apart.
- * - `not_ready`: it has yet to process the data.
+ * - `not_ready`: it has yet to process the data, or its search/filter index is still loading.
  * - `renamed`: the ID is a former one.
  * - `unknown`: it holds nothing under that name.
  * - `unsupported`: it cannot process the data, or leaves the dataset out.
@@ -93,13 +138,14 @@ export interface ConfigurationDetails extends ViewerSource, Configuration {
 export interface ViewerRefusal {
   /** The viewer's own name for the reason. */
   code: string;
-  why: 'no_access' | 'not_ready' | 'renamed' | 'unknown' | 'unsupported';
+  why: 'invalid_parameter' | 'no_access' | 'not_ready' | 'renamed' | 'unknown' | 'unsupported';
 }
 
 /** The codes that say something else than `unsupported`, which has several dozen. */
 const REFUSALS: ReadonlyMap<string, ViewerRefusal['why']> = new Map([
   ['ExternalUnauthenticatedError', 'no_access'],
   ['ExternalAuthenticatedError', 'no_access'],
+  ['InvalidParameter', 'invalid_parameter'],
   ['PreviousStepStillProcessingError', 'not_ready'],
   ['ResponseNotReady', 'not_ready'],
   ['RenamedDatasetError', 'renamed'],
@@ -173,5 +219,22 @@ export function toConfigurationDetails(
     splits: counts,
     columns: columns.map(({ name: column, type }) => ({ name: column, type })),
     class_labels: columns.flatMap(({ labels }) => labels),
+  });
+}
+
+export function toDatasetRowsPage(
+  { features, num_rows_total, partial, rows }: HubDatasetRows,
+  answer: HubAnswer,
+): DatasetRowsPage {
+  return dropUndefined({
+    revision: revisionOf(answer),
+    partial,
+    total_count: num_rows_total,
+    features: features.map(({ name, type }) => ({ name, type })),
+    rows: rows.map(({ row, row_idx, truncated_cells }) => ({
+      row_idx,
+      row,
+      truncated_cells: truncated_cells ?? [],
+    })),
   });
 }

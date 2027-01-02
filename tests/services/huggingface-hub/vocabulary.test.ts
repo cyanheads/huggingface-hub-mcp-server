@@ -604,6 +604,155 @@ describe('matching a filter value', () => {
         suggestions: [],
       });
     });
+
+    it('carries every loaded modality value in Hub order for unlisted inputs', async () => {
+      const modalities = [
+        ['modality:3d', '3D'],
+        ['modality:audio', 'Audio'],
+        ['modality:document', 'Document'],
+        ['modality:geospatial', 'Geospatial'],
+        ['modality:image', 'Image'],
+        ['modality:tabular', 'Tabular'],
+        ['modality:text', 'Text'],
+        ['modality:timeseries', 'Time-series'],
+        ['modality:video', 'Video'],
+      ] as [string, string][];
+      const expected = [
+        '3d',
+        'audio',
+        'document',
+        'geospatial',
+        'image',
+        'tabular',
+        'text',
+        'timeseries',
+        'video',
+      ];
+      const vocabularies = store();
+      hub.on(PATHS.dataset, list('modality', ...modalities));
+      for (const value of ['images', 'pdf', 'multimodal', 'speech', 'time']) {
+        expect(await vocabularies.resolve('dataset', 'modality', value, never)).toEqual({
+          input: value,
+          kind: 'modality',
+          otherCodes: [],
+          repoType: 'dataset',
+          status: 'unlisted',
+          suggestions: [],
+          allValues: expected,
+          value,
+        });
+      }
+      expect(await vocabularies.resolve('dataset', 'modality', 'Image', never)).toEqual({
+        input: 'Image',
+        kind: 'modality',
+        otherCodes: [],
+        repoType: 'dataset',
+        status: 'listed',
+        suggestions: [],
+        value: 'image',
+      });
+      expect(await vocabularies.resolve('dataset', 'modality', 'time series', never)).toMatchObject(
+        { status: 'listed', value: 'timeseries' },
+      );
+      expect(hub.requests).toHaveLength(1);
+    });
+
+    it('carries every loaded format value in Hub order for unlisted inputs', async () => {
+      const formats = [
+        ['format:json', 'json'],
+        ['format:csv', 'csv'],
+        ['format:parquet', 'parquet'],
+        ['format:optimized-parquet', 'optimized-parquet'],
+        ['format:agent-traces', 'Traces'],
+        ['format:imagefolder', 'imagefolder'],
+        ['format:audiofolder', 'soundfolder'],
+        ['format:webdataset', 'webdataset'],
+        ['format:text', 'text'],
+        ['format:arrow', 'arrow'],
+      ] as [string, string][];
+      const expected = [
+        'json',
+        'csv',
+        'parquet',
+        'optimized-parquet',
+        'agent-traces',
+        'imagefolder',
+        'audiofolder',
+        'webdataset',
+        'text',
+        'arrow',
+      ];
+      const vocabularies = store();
+      hub.on(PATHS.dataset, list('format', ...formats));
+      for (const [raw, plain] of [
+        ['JSONL', 'JSONL'],
+        ['.parquet', '.parquet'],
+        ['tsv', 'tsv'],
+        ['parq', 'parq'],
+        ['\u201c.parquet\u201d', '.parquet'],
+        ['format:xlsx', 'xlsx'],
+      ] as const) {
+        expect(await vocabularies.resolve('dataset', 'format', raw, never)).toEqual({
+          input: raw,
+          kind: 'format',
+          otherCodes: [],
+          repoType: 'dataset',
+          status: 'unlisted',
+          suggestions: [],
+          allValues: expected,
+          value: plain,
+        });
+      }
+      expect(await vocabularies.resolve('dataset', 'format', 'Parquet', never)).toMatchObject({
+        status: 'listed',
+        value: 'parquet',
+      });
+      expect(hub.requests).toHaveLength(1);
+    });
+
+    it('falls back to suggestions when modality or format is empty or exceeds 25 entries', async () => {
+      const makeFormats = (count: number) =>
+        list(
+          'format',
+          ...Array.from({ length: count }, (_, index): [string, string] => [
+            `format:fmt-${index}`,
+            `fmt-${index}`,
+          ]),
+        );
+      const empty = await resolve('dataset', 'modality', 'images', list('modality'));
+      expect(empty).not.toHaveProperty('allValues');
+      expect(empty.suggestions).toEqual([]);
+
+      const single = await resolve(
+        'dataset',
+        'modality',
+        'images',
+        list('modality', ['modality:text', 'Text']),
+      );
+      expect(single.allValues).toEqual(['text']);
+
+      const atCap = await resolve('dataset', 'format', 'fmt', makeFormats(25));
+      expect(atCap.allValues).toHaveLength(25);
+      expect(atCap.suggestions).toEqual([]);
+
+      const overCap = await resolve('dataset', 'format', 'fmt', makeFormats(26));
+      expect(overCap).not.toHaveProperty('allValues');
+      expect(overCap.suggestions).toEqual(['fmt-0', 'fmt-1', 'fmt-2']);
+    });
+
+    it.each<[VocabularyRepoType, VocabularyKind]>([
+      ['dataset', 'task'],
+      ['dataset', 'license'],
+      ['dataset', 'language'],
+      ['model', 'task'],
+      ['model', 'library'],
+      ['model', 'license'],
+      ['model', 'language'],
+    ])('never sets allValues for %s %s even on small fixtures', async (repoType, kind) => {
+      const resolved = await resolve(repoType, kind, 'zzznomatch');
+      expect(resolved.status).toBe('unlisted');
+      expect(resolved).not.toHaveProperty('allValues');
+    });
   });
 
   describe('a language given as a listed code', () => {

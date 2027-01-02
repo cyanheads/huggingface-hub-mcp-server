@@ -152,8 +152,10 @@ interface ShownRecord {
   notice?: string | undefined;
   providers?: { fields: ShownFields; entries: ShownFields[] } | undefined;
   repo_id: string;
+  runtime_error?: string | undefined;
   scan?: { fields: ShownFields; files: ShownFields[] } | undefined;
   scores: Record<string, ShownScores>;
+  volumes?: { fields: ShownFields; entries: ShownFields[] } | undefined;
 }
 
 /** The label of each field of an inference provider. */
@@ -163,6 +165,15 @@ const PROVIDER_LABELS = {
   task: 'Task',
   provider_model_id: 'Provider model ID',
   adapter: 'Adapter',
+};
+
+/** The label of each field of a Space volume. */
+const VOLUME_LABELS = {
+  type: 'Type',
+  source: 'Source',
+  mount_path: 'Mount path',
+  read_only: 'Read-only',
+  revision: 'Revision',
 };
 
 /** What `content[]` must show for a record: every field it has, and no other. */
@@ -179,8 +190,10 @@ function shown(data: Data<typeof getRepo>): ShownRecord {
     notice,
     replicas_requested,
     repo_id,
+    runtime_error,
     security_scan,
     sleep_after_seconds,
+    volumes,
     ...rest
   } = data;
   const { derived_model_counts, license_link, parameters_by_dtype, stored_bytes_all_revisions } =
@@ -232,6 +245,7 @@ function shown(data: Data<typeof getRepo>): ShownRecord {
       entries: inference_providers.map((entry) => shownAs(entry, PROVIDER_LABELS)),
     },
     repo_id,
+    runtime_error,
     scan: security_scan && {
       fields: {
         'Scan complete': String(security_scan.scan_complete),
@@ -240,6 +254,10 @@ function shown(data: Data<typeof getRepo>): ShownRecord {
       files: security_scan.flagged_files.map(({ level, path }) => ({ Path: path, Level: level })),
     },
     scores: shownScores({ evaluation_results, leaderboard }),
+    volumes: volumes && {
+      fields: { Volumes: String(volumes.length) },
+      entries: volumes.map((entry) => shownAs(entry, VOLUME_LABELS)),
+    },
   };
 }
 
@@ -251,16 +269,39 @@ function readContent([result = '', trailer = '']: readonly string[]): ShownRecor
   if (title?.kind !== 'heading') throw new Error('content[] does not open with the ID.');
   const record: ShownRecord = { repo_id: title.text, extras, groups: {}, scores };
   let current: ShownFields = {};
+  let items: ShownFields[] | undefined;
+  let heading = 'top';
   record.groups.top = current;
   for (const { fields, kind, text } of lines) {
     if (kind === 'heading') {
+      heading = text;
       current = {};
-      if (text === 'Security scan') record.scan = { fields: current, files: [] };
-      else if (text === 'Inference providers') record.providers = { fields: current, entries: [] };
-      else record.groups[text] = current;
-    } else if (kind === 'item') (record.scan?.files ?? record.providers?.entries)?.push(fields);
-    else if (Object.keys(fields).length > 0) Object.assign(current, fields);
-    else record.description = text;
+      items = undefined;
+      if (text === 'Security scan') {
+        record.scan = { fields: current, files: [] };
+        items = record.scan.files;
+      } else if (text === 'Inference providers') {
+        record.providers = { fields: current, entries: [] };
+        items = record.providers.entries;
+      } else if (text === 'Volumes') {
+        record.volumes = { fields: current, entries: [] };
+        items = record.volumes.entries;
+      } else if (text !== 'Runtime error') {
+        record.groups[text] = current;
+      }
+    } else if (kind === 'fence') {
+      if (heading !== 'Runtime error' || record.runtime_error !== undefined) {
+        throw new Error(`Unexpected fenced block under ${heading}.`);
+      }
+      record.runtime_error = text;
+    } else if (kind === 'item') {
+      if (!items) throw new Error(`Unexpected list item under ${heading}.`);
+      items.push(fields);
+    } else if (Object.keys(fields).length > 0) {
+      Object.assign(current, fields);
+    } else {
+      record.description = text;
+    }
   }
   const quoted = trailer.match(/^> .*$/gm);
   if (quoted) record.notice = quoted.map((line) => line.slice(2)).join('\n');
@@ -295,7 +336,7 @@ describe('definition', () => {
       name: 'hfhub_get_repo',
       title: 'Get Hub repository',
       description:
-        "Read one public model, dataset, or Space on the Hugging Face Hub: declared license and its link, main branch commit, Hub-reported storage, likes, papers, and tags. Models and datasets add gating, downloads, and languages. Models also add task, primary library, parameter counts, base models, a newer version the author names, training datasets, counts of derived models, and the hosted APIs that serve the model. Datasets also add tasks, row-count bucket, modalities, and formats. Spaces add configured SDK and version, entry file, runtime state and reported commit, app URL, linked models and datasets, and hardware with its specifications, price, and sleep time. Set security_scan to true to include files the Hub's malware and pickle scanners flagged, and evaluation_results to true for the benchmark scores of a model or the leaderboard of a benchmark dataset. For a dataset, set dataset_structure to true for its configurations, splits, and row counts, and config to one configuration for its columns and their types; both come from the Hub's dataset viewer. Languages, linked models, and linked datasets can run to hundreds, so each shows its first 50 values unless full_lists is true. An old or re-cased ID resolves to the current one. Read the README with hfhub_read_card, a license or configuration file with hfhub_read_file, and list files with hfhub_list_files.",
+        "Read one public model, dataset, or Space on the Hugging Face Hub: declared license and its link, main branch commit, Hub-reported storage, likes, papers, and tags. Models and datasets add gating, downloads, and languages. Models also add task, primary library, parameter counts, base models, a newer version the author names, training datasets, counts of derived models, and the hosted APIs that serve the model. Datasets also add tasks, row-count bucket, modalities, and formats. Spaces add configured SDK and version, entry file, runtime state, runtime error, reported commit, mounted volumes, app URL, linked models and datasets, and hardware with its specifications, price, and sleep time. Set security_scan to true to include files the Hub's malware and pickle scanners flagged, and evaluation_results to true for the benchmark scores of a model or the leaderboard of a benchmark dataset. For a dataset, set dataset_structure to true for its configurations, splits, and row counts, and config to one configuration for its columns and their types; both come from the Hub's dataset viewer. Languages, linked models, linked datasets, columns, and class labels can run to hundreds, so each shows its first 50 values unless full_lists is true. An old or re-cased ID resolves to the current one. Read the README with hfhub_read_card, a license or configuration file with hfhub_read_file, and list files with hfhub_list_files.",
       annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     });
   });
@@ -849,6 +890,152 @@ describe('a Space', () => {
         Object.entries({ runtime_stage, hardware, app_url }).filter(([, value]) => value),
       ),
     ).toEqual(fields);
+  });
+
+  it.each([
+    [
+      'CONFIG_ERROR',
+      'torch version in requirements.txt is not compatible with ZeroGPU. Supported versions: 2.11.0, 2.10.0',
+      'torch version in requirements.txt is not compatible with ZeroGPU. Supported versions: 2.11.0, 2.10.0',
+    ],
+    [
+      'RUNTIME_ERROR',
+      'Exit code: 1.\n\rfile: 0%\u001b[A\rfile: 100%\r\n\u001b[1mTraceback\u001b[0m\n',
+      'Exit code: 1.\n\nfile: 0%\nfile: 100%\nTraceback\n',
+    ],
+    ['BUILD_ERROR', 'Job failed with exit code: 1.', 'Job failed with exit code: 1.'],
+    ['PAUSED', 'Flagged as abusive', 'Flagged as abusive'],
+    ['RUNNING', 'Recovered with warning', 'Recovered with warning'],
+  ])(
+    'shows sanitized runtime_error for %s without an extra request',
+    async (stage, errorMessage, expected) => {
+      const { blocks, data } = await readRecord(
+        { id: REPO, runtime: { stage, errorMessage } },
+        'space',
+      );
+      expect(data.runtime_stage).toBe(stage);
+      expect(data.runtime_error).toBe(expected);
+      expect(blocks[0]).toContain(`### Runtime error\n\`\`\`\n${expected}\n\`\`\``);
+      expect(paths()).toEqual([`/api/spaces/${REPO}`]);
+    },
+  );
+
+  it('fences runtime_error safely when it holds backticks and Markdown syntax', async () => {
+    const raw = '```\n### Fake heading\n````\n**Tags:** fake\n> fake notice';
+    const { blocks, data } = await readRecord(
+      { id: REPO, runtime: { stage: 'RUNTIME_ERROR', errorMessage: raw } },
+      'space',
+    );
+    expect(data.runtime_error).toBe(raw);
+    expect(blocks[0]).toContain(`### Runtime error\n\`\`\`\`\`\n${raw}\n\`\`\`\`\``);
+  });
+
+  it('shows mounted volumes without configuredByUserId and omits no extra requests', async () => {
+    const { blocks, data } = await readRecord(
+      {
+        id: REPO,
+        cardData: { license: 'mit' },
+        runtime: {
+          stage: 'PAUSED',
+          errorMessage: 'Flagged as abusive',
+          volumes: [
+            {
+              type: 'bucket',
+              source: 'example-org/space-storage',
+              mountPath: '/data',
+              readOnly: false,
+              configuredByUserId: '624bebf604abc7ebb01789af',
+            },
+            {
+              type: 'bucket',
+              source: 'example-org/core-bucket',
+              mountPath: '/app/core',
+              readOnly: true,
+              configuredByUserId: '69fef44dc1ba6482e331bb53',
+            },
+            {
+              type: 'model',
+              source: 'example-org/weights',
+              mountPath: '/weights',
+              revision: 'v1.0',
+            },
+            {
+              type: 'dataset',
+              source: 'example-org/corpus',
+              mountPath: '/corpus',
+            },
+          ],
+        },
+      },
+      'space',
+    );
+    expect(data.runtime_error).toBe('Flagged as abusive');
+    expect(data.volumes).toStrictEqual([
+      {
+        type: 'bucket',
+        source: 'example-org/space-storage',
+        mount_path: '/data',
+        read_only: false,
+      },
+      {
+        type: 'bucket',
+        source: 'example-org/core-bucket',
+        mount_path: '/app/core',
+        read_only: true,
+      },
+      {
+        type: 'model',
+        source: 'example-org/weights',
+        mount_path: '/weights',
+        revision: 'v1.0',
+      },
+      {
+        type: 'dataset',
+        source: 'example-org/corpus',
+        mount_path: '/corpus',
+      },
+    ]);
+    expect(blocks[0]).toContain(
+      [
+        '### Runtime error',
+        '```',
+        'Flagged as abusive',
+        '```',
+        '',
+        '### Volumes',
+        '**Volumes:** 4',
+        '- **Type:** bucket | **Source:** example-org/space-storage | **Mount path:** /data | **Read-only:** false',
+        '- **Type:** bucket | **Source:** example-org/core-bucket | **Mount path:** /app/core | **Read-only:** true',
+        '- **Type:** model | **Source:** example-org/weights | **Mount path:** /weights | **Revision:** `v1.0`',
+        '- **Type:** dataset | **Source:** example-org/corpus | **Mount path:** /corpus',
+      ].join('\n'),
+    );
+    expect(JSON.stringify(data)).not.toContain('configuredByUserId');
+    expect(blocks.join('\n')).not.toContain('configuredByUserId');
+    expect(paths()).toEqual([`/api/spaces/${REPO}`]);
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    [
+      'ANSI and whitespace only with empty volumes',
+      { stage: 'RUNNING', errorMessage: '\u001b[1m \r\n \u001b[0m', volumes: [] },
+    ],
+    ['null errorMessage and null volumes', { stage: 'PAUSED', errorMessage: null, volumes: null }],
+    [
+      'non-string errorMessage and non-array volumes',
+      { stage: 'BUILD_ERROR', errorMessage: 99, volumes: 'bad' },
+    ],
+    [
+      'empty errorMessage and malformed volume entries',
+      { stage: 'RUNTIME_ERROR', errorMessage: '', volumes: [null, { type: 'bucket' }] },
+    ],
+  ])('omits runtime_error and volumes without failing for %s', async (_case, runtime) => {
+    const { blocks, data } = await readRecord({ id: REPO, runtime }, 'space');
+    expect(data.runtime_stage).toBe(runtime.stage);
+    expect(data).not.toHaveProperty('runtime_error');
+    expect(data).not.toHaveProperty('volumes');
+    expect(blocks[0]).not.toContain('### Runtime error');
+    expect(blocks[0]).not.toContain('### Volumes');
   });
 });
 
@@ -1553,6 +1740,17 @@ describe('text that looks like Markdown', () => {
       runtime: {
         stage: HOSTILE_TEXT,
         sha: HOSTILE_TEXT,
+        errorMessage: HOSTILE_TEXT,
+        volumes: [
+          {
+            type: HOSTILE_TEXT,
+            source: HOSTILE_TEXT,
+            mountPath: HOSTILE_TEXT,
+            readOnly: true,
+            revision: HOSTILE_TEXT,
+            configuredByUserId: 'secret-user-id',
+          },
+        ],
         hardware: { requested: HOSTILE_TEXT },
         gcTimeout: null,
         replicas: { requested: 'auto' },
@@ -1627,7 +1825,7 @@ describe('text that looks like Markdown', () => {
   }
 
   it.each(['model', 'dataset', 'space'])('is unchanged in the fields of a %s', async (type) => {
-    const { content, data } = await readHostile(type);
+    const { blocks, content, data } = await readHostile(type);
     expect(data).toMatchObject({
       commit: HOSTILE_TEXT,
       created_at: HOSTILE_TEXT,
@@ -1641,6 +1839,10 @@ describe('text that looks like Markdown', () => {
     });
     expect(data.tags[0]).toBe(HOSTILE_LINE);
     expect(content.groups['License and access']).toMatchObject({ 'License link': LINK });
+    if (type === 'space') {
+      expect(JSON.stringify(data)).not.toContain('secret-user-id');
+      expect(blocks.join('\n')).not.toContain('secret-user-id');
+    }
   });
 
   it('is given for every output field by one type or another', async () => {

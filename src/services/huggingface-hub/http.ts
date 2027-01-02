@@ -25,35 +25,42 @@ import {
   classifyFailure,
   isOnOtherQuota,
   isRefusal,
+  isViewerQuota,
   REDIRECT_STATUSES,
   redirectTarget,
+  StorageFetchError,
 } from './http-failures.js';
 import { HubToken } from './hub-token.js';
 import type { RepoRef } from './types.js';
 
-const HUB_ORIGIN = 'https://huggingface.co';
+export const HUB_ORIGIN = 'https://huggingface.co';
 const VIEWER_ORIGIN = 'https://datasets-server.huggingface.co';
 const ATTEMPT_TIMEOUT_MS = 15_000;
 const TOTAL_TIMEOUT_MS = 30_000;
+/** Single bounded attempt for dataset viewer `/search` and `/filter`, which can load a cold index. */
+const VIEWER_QUERY_TIMEOUT_MS = 25_000;
 /** Longest wait for a slot, and longest `Retry-After` that is waited out. */
 const MAX_WAIT_MS = 10_000;
-const MAX_BODY_BYTES = 16 * 1024 * 1024;
+export const MAX_BODY_BYTES = 16 * 1024 * 1024;
 /** A renamed repository takes one. */
 const MAX_REDIRECTS = 5;
 
-/** What a request is counted against. The Hub counts cards and files as `files` and everything else as `api`. `viewer` is the dataset viewer, another host, which states no quota. */
-export type Quota = 'api' | 'files' | 'viewer';
+/** What a request is counted against. The Hub counts cards and files as `files` and everything else as `api`. `viewer` and `viewer-query` are the dataset viewer, another host, which states no quota; `viewer-query` isolates slow `/search` and `/filter` index loads from `/size`, `/info`, and `/rows`. */
+export type Quota = 'api' | 'files' | 'viewer' | 'viewer-query';
 
 /** Where the requests of a quota go, and what they ask for. */
 const CHANNELS: Readonly<Record<Quota, { accept: string; origin: string }>> = {
   api: { accept: 'application/json', origin: HUB_ORIGIN },
   files: { accept: 'text/plain', origin: HUB_ORIGIN },
   viewer: { accept: 'application/json', origin: VIEWER_ORIGIN },
+  'viewer-query': { accept: 'application/json', origin: VIEWER_ORIGIN },
 };
 
 /** Statuses that are answers and not faults, which keeps them out of the error log. The viewer reports a dataset it cannot process as a 5xx. */
 const EXPECTED_STATUSES = [...REDIRECT_STATUSES, 400, 401, 403, 404, 429];
 const EXPECTED_OF_VIEWER = [...EXPECTED_STATUSES, 422, 500, 501, 503];
+const ERROR_HEADERS = ['location', 'x-error-code', 'x-error-message', 'ratelimit'];
+const STORAGE_ERROR_HEADERS = [...ERROR_HEADERS, 'x-repo-commit', 'x-linked-size', 'x-linked-etag'];
 
 /** Whom a request is for: its log bindings, and the signal that withdraws it. A handler's `ctx` is one. */
 export type HubScope = RequestContext & { readonly signal: AbortSignal };
@@ -62,6 +69,8 @@ export type HubScope = RequestContext & { readonly signal: AbortSignal };
 export interface HubRequest {
   /** The user or organization the request asks about, by name. */
   account?: string;
+  /** Whether a `/resolve/` file read may follow a redirect to a signed `https://*.hf.co` storage host. Ignored unless `quota === 'files'` and keyless. */
+  allowStorageRedirect?: boolean;
   /** Names the request in errors and logs, such as `model search`. */
   operation: string;
   query?: readonly (readonly [name: string, value: string])[];
@@ -76,6 +85,12 @@ export interface HubRequest {
 export interface HubAnswer {
   body: Uint8Array;
   headers: Headers;
+  /** `X-Repo-Commit` from the last `huggingface.co` redirect hop, preserved when a storage host omits it. */
+  hubCommit?: string;
+  /** Last `huggingface.co` URL before a storage redirect, preserved so renamed repositories resolve to their current ID. */
+  hubUrl?: URL;
+  /** Present when a `huggingface.co` redirect to storage declared `X-Linked-Size` above {@link MAX_BODY_BYTES} and the download was skipped. */
+  tooLarge?: { sha256?: string; sizeBytes: number };
   /** The address the request ended on, after any redirect. */
   url: URL;
 }
@@ -124,6 +139,17 @@ export const requestUrl = ({ query, quota, segments }: HubRequest): URL =>
 /** Takes a 429 on another quota past a pacer, which closes its gate on any `RateLimited` it sees. */
 class OtherQuotaError extends Error {}
 
+const isCallerOrDeadlineAbort = (error: unknown, signal: AbortSignal): boolean => {
+  if (signal.aborted) return true;
+  if (!(error instanceof McpError)) return false;
+  const source = error.data?.errorSource;
+  return (
+    error.code === JsonRpcErrorCode.RequestCancelled ||
+    source === 'FetchAborted' ||
+    source === 'FetchSignalTimeout'
+  );
+};
+
 /** Reads a body of at most {@link MAX_BODY_BYTES}. Leaving the loop early cancels the rest of it. */
 async function readBody(response: Response): Promise<Uint8Array> {
   const chunks: Uint8Array[] = [];
@@ -164,14 +190,19 @@ export function readJson<T>(answer: HubAnswer, schema: z.ZodType<T>, operation: 
 }
 
 /** The short window keeps one busy caller from spending the Hub's 5-minute quota in seconds. */
-const createHubPacer = (name: string, perHalfMinute: number, perWindow: number): Pacer =>
+const createHubPacer = (
+  name: string,
+  perHalfMinute: number,
+  perWindow: number,
+  maxConcurrent = 4,
+): Pacer =>
   createPacer({
     name,
     limits: [
       { requests: perHalfMinute, perMs: 30_000 },
       { requests: perWindow, perMs: 300_000 },
     ],
-    maxConcurrent: 4,
+    maxConcurrent,
     cooldown: { baseMs: 2_000, maxMs: 300_000 },
   });
 
@@ -181,6 +212,8 @@ export class HubHttp {
     files: createHubPacer('hub-files', 300, 2_900),
     // The viewer states no quota, so it is asked no faster than the Hub allows.
     viewer: createHubPacer('dataset-viewer', 60, 480),
+    // Slow `/search` and `/filter` index loads stay in a 2-slot lane so they cannot starve `/size`, `/info`, or `/rows`.
+    'viewer-query': createHubPacer('dataset-viewer-query', 60, 480, 2),
   };
   readonly #token: HubToken;
   /** Paces the token owner's quota. Created when the token is first accepted. */
@@ -193,7 +226,7 @@ export class HubHttp {
   }
 
   /**
-   * Sends one GET, retrying a transient failure once within 30 seconds overall.
+   * Sends one GET, retrying a transient failure once within 30 seconds overall. Viewer query requests (`viewer-query`) run a single bounded 25-second attempt with no retry so cold index loads never starve other viewer reads or exceed client timeouts.
    *
    * @throws {McpError} An error whose `data.reason` a tool declares, or a baseline `Timeout`, `ServiceUnavailable`, or `InternalError`. When `scope.signal` aborts, whatever the abort raised.
    */
@@ -202,16 +235,25 @@ export class HubHttp {
     /** Whether the Hub refused this record with the token. A retry then repeats the keyless request alone. */
     let recordRefused = false;
     try {
+      if (req.quota === 'viewer-query') {
+        const attempt = {
+          ...withExtra(scope, { hubRequest: req.operation }),
+          signal: scope.signal,
+        };
+        return await this.#paced(req, pacer, scope.signal, VIEWER_QUERY_TIMEOUT_MS, async () =>
+          reader.read(await this.#fetch(req, attempt, undefined, VIEWER_QUERY_TIMEOUT_MS)),
+        );
+      }
       return await withRetry(
         async ({ signal }) => {
           const attempt = { ...withExtra(scope, { hubRequest: req.operation }), signal };
           const { read } = reader;
-          const repositories = req.quota === 'viewer' ? undefined : reader.repositories;
+          const repositories = isViewerQuota(req.quota) ? undefined : reader.repositories;
           const token = repositories && !recordRefused ? await this.#token.get(signal) : undefined;
           if (repositories && token !== undefined) {
             this.#tokenPacer ??= createHubPacer('hub-api-token', 120, 960);
             pacer = this.#tokenPacer;
-            const answer = await this.#paced(req, pacer, signal, () =>
+            const answer = await this.#paced(req, pacer, signal, ATTEMPT_TIMEOUT_MS, () =>
               this.#sendWithToken(req, { read, repositories }, attempt, token),
             );
             if (typeof answer === 'object') return answer.value;
@@ -220,7 +262,7 @@ export class HubHttp {
             if (!recordRefused) this.#token.setAside();
           }
           pacer = this.#keylessPacers[req.quota];
-          const value = await this.#paced(req, pacer, signal, async () =>
+          const value = await this.#paced(req, pacer, signal, ATTEMPT_TIMEOUT_MS, async () =>
             read(await this.#fetch(req, attempt)),
           );
           if (recordRefused) this.#token.setAside();
@@ -264,13 +306,14 @@ export class HubHttp {
     req: HubRequest,
     pacer: Pacer,
     signal: AbortSignal,
+    attemptTimeoutMs: number,
     send: () => Promise<T>,
   ): Promise<T> {
     const attempt = async (): Promise<T> => {
       try {
         return await send();
       } catch (error) {
-        const failure = classifyFailure(req, error, ATTEMPT_TIMEOUT_MS);
+        const failure = classifyFailure(req, error, attemptTimeoutMs);
         throw isOnOtherQuota(req, error)
           ? new OtherQuotaError('A 429 on another quota.', { cause: failure })
           : failure;
@@ -320,33 +363,77 @@ export class HubHttp {
   }
 
   /**
-   * One attempt, redirects within its host included. Its errors are the fetch helper's own and may quote that host.
+   * One attempt, redirects included. Headers are built per hop so `Authorization` never leaves `huggingface.co`. Storage-host failures are wrapped in {@link StorageFetchError} before classification.
    *
    * @param token - Sent to huggingface.co alone, whatever host the request is for.
    */
-  async #fetch(req: HubRequest, scope: HubScope, token?: string): Promise<HubAnswer> {
+  async #fetch(
+    req: HubRequest,
+    scope: HubScope,
+    token?: string,
+    attemptTimeoutMs = ATTEMPT_TIMEOUT_MS,
+  ): Promise<HubAnswer> {
     let url = requestUrl(req);
-    const init: FetchWithTimeoutOptions = {
-      headers: {
-        Accept: CHANNELS[req.quota].accept,
-        'User-Agent': this.#userAgent,
-        // A redirect stays on the host of `url`, so this holds for every hop.
-        ...(token !== undefined &&
-          url.origin === HUB_ORIGIN && { Authorization: `Bearer ${token}` }),
-      },
-      redirect: 'manual',
-      signal: scope.signal,
-      expectedStatuses: req.quota === 'viewer' ? EXPECTED_OF_VIEWER : EXPECTED_STATUSES,
-      errorHeaders: ['location', 'x-error-code', 'x-error-message', 'ratelimit'],
-    };
+    const allowStorageRedirect =
+      req.allowStorageRedirect === true && req.quota === 'files' && token === undefined;
+    const errorHeaders = allowStorageRedirect ? STORAGE_ERROR_HEADERS : ERROR_HEADERS;
+    let hubCommit: string | undefined;
+    let hubUrl: URL | undefined;
+
     for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects += 1) {
+      const isHubOrigin = url.origin === HUB_ORIGIN;
+      if (isHubOrigin) hubUrl = url;
+      const isStorageHop = req.quota === 'files' && !isHubOrigin;
+      const init: FetchWithTimeoutOptions = {
+        headers: {
+          Accept: CHANNELS[req.quota].accept,
+          'User-Agent': this.#userAgent,
+          ...(token !== undefined && isHubOrigin && { Authorization: `Bearer ${token}` }),
+        },
+        redirect: 'manual',
+        signal: scope.signal,
+        expectedStatuses: isViewerQuota(req.quota) ? EXPECTED_OF_VIEWER : EXPECTED_STATUSES,
+        errorHeaders,
+      };
       try {
-        const response = await fetchWithTimeout(url, ATTEMPT_TIMEOUT_MS, scope, init);
-        return { body: await readBody(response), headers: response.headers, url };
+        const response = await fetchWithTimeout(url, attemptTimeoutMs, scope, init);
+        const body = await readBody(response);
+        return {
+          body,
+          headers: response.headers,
+          ...(hubCommit !== undefined && { hubCommit }),
+          ...(hubUrl !== undefined && !isHubOrigin && { hubUrl }),
+          url,
+        };
       } catch (error) {
-        const target = redirectTarget(error, url);
-        if (!target) throw error;
-        url = target;
+        const hop = redirectTarget(error, url, allowStorageRedirect);
+        if (hop) {
+          if (isHubOrigin) {
+            if (hop.commit !== undefined) hubCommit = hop.commit;
+            if (
+              hop.url.origin !== HUB_ORIGIN &&
+              hop.linkedSize !== undefined &&
+              hop.linkedSize > MAX_BODY_BYTES
+            ) {
+              return {
+                body: new Uint8Array(0),
+                headers: new Headers(),
+                ...(hubCommit !== undefined && { hubCommit }),
+                tooLarge: {
+                  sizeBytes: hop.linkedSize,
+                  ...(hop.linkedSha256 !== undefined && { sha256: hop.linkedSha256 }),
+                },
+                url,
+              };
+            }
+          }
+          url = hop.url;
+          continue;
+        }
+        if (isStorageHop && !isCallerOrDeadlineAbort(error, scope.signal)) {
+          throw new StorageFetchError(error);
+        }
+        throw error;
       }
     }
     throw serviceUnavailable(

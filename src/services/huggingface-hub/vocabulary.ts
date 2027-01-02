@@ -26,6 +26,9 @@ import type {
 /** Wait after a failed refresh, while the old copy is served. */
 const FAILED_REFRESH_WAIT_MS = 10 * 60 * 1_000;
 const MAX_SUGGESTIONS = 3;
+/** Small dataset vocabularies whose full value list fits inline in an empty-search notice. */
+const INLINE_LIST_KINDS: ReadonlySet<VocabularyKind> = new Set(['modality', 'format']);
+const MAX_INLINE_VALUES = 25;
 
 /** The Hub's name for each list, which is also the prefix of its tags where they have one. A kind missing here is published for datasets alone. */
 const LIST_NAMES: Readonly<
@@ -256,9 +259,14 @@ export class VocabularyStore {
       });
     }
     if (!list) return { ...unmatched, status: 'unchecked' };
-    return match
-      ? { ...unmatched, ...match, status: 'listed' }
-      : { ...unmatched, status: 'unlisted', suggestions: suggest(list, kind, plain) };
+    if (match) return { ...unmatched, ...match, status: 'listed' };
+    if (INLINE_LIST_KINDS.has(kind)) {
+      const allValues = [...new Set(list.entries.map((entry) => entry.value))];
+      if (allValues.length > 0 && allValues.length <= MAX_INLINE_VALUES) {
+        return { ...unmatched, status: 'unlisted', allValues };
+      }
+    }
+    return { ...unmatched, status: 'unlisted', suggestions: suggest(list, kind, plain) };
   }
 
   clear(): void {

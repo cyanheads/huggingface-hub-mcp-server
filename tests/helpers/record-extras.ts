@@ -37,6 +37,7 @@ const CONFIGURATION = {
   ...SOURCE,
   name: 'Configuration',
   column_count: 'Columns',
+  class_labels_count: 'Class labels in all',
   splits: 'Splits',
 };
 const HEADINGS = ['Hardware and billing', 'Dataset structure', 'Configuration details'];
@@ -66,7 +67,13 @@ export function shownExtras(data: Extras): Record<string, ShownScores> {
     groups['Dataset structure'] = {
       fields: shownAs(
         { ...fields, ...(failed.length > 0 && { failed }), ...(pending.length > 0 && { pending }) },
-        fields.total_count > 1 ? { ...STRUCTURE, row_count: 'Sum of rows' } : STRUCTURE,
+        fields.total_count > 1
+          ? {
+              ...STRUCTURE,
+              row_count: 'Sum of rows',
+              estimated_row_count: 'Sum of estimated rows',
+            }
+          : STRUCTURE,
       ),
       rows: configurations.map(({ splits, ...configuration }) =>
         shownAs(
@@ -89,10 +96,16 @@ export function shownExtras(data: Extras): Record<string, ShownScores> {
       rows: [
         ...splits.map((split) => shownAs(split, { ...ROWS, name: 'Split' })),
         ...columns.map((column) => shownAs(column, { name: 'Column', type: 'Type' })),
-        ...class_labels.map(({ column, names }) => ({
-          'Labels of': column,
-          Names: names.map((name, index) => `${index}: ${name}`).join('; '),
-        })),
+        ...class_labels.map(({ column, names, names_count }) =>
+          shownAs(
+            {
+              column,
+              names: names.map((name, index) => `${index}: ${name}`).join('; '),
+              ...(names_count !== undefined && { names_count }),
+            },
+            { column: 'Labels of', names: 'Names', names_count: 'Names in all' },
+          ),
+        ),
       ],
     };
   }
